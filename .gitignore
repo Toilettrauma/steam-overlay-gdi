@@ -1,0 +1,27 @@
+# Visual Studio
+.vs/
+*.user
+*.suo
+
+# CMake build output
+out/
+build/
+CMakeUserPresets.json
+
+# Compiled
+*.obj
+*.exe
+*.dll
+*.lib
+*.pdb
+*.idb
+*.ilk
+*.exp
+
+# IDE
+.idea/
+.vscode/
+
+# Misc
+Thumbs.db
+*.log
