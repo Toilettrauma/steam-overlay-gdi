@@ -430,8 +430,12 @@ static bool WritePIDStreamSpawnRecord(uint32_t appid, HWND hwnd) {
 }
 
 // =====================================================================
-// InputStream opcode=0 / opcode=1 — попросить gameoverlayui открыть/
-// закрыть overlay (то же что Shift+Tab из обычной игры).
+// InputStream: opcode 0 = enable overlay, opcode 1 = disable.
+// Подтверждено логами gameoverlayui:
+//   opcode 0 → "Overlay enable requested by game"
+//   opcode 1 → "Overlay disable requested by game"
+// (M_check_overlay_toggle в DLL'и пишет 0/1 в зависимости от текущего
+// состояния — toggle, не явный set.)
 // =====================================================================
 static bool SendOverlayActivate(uint32_t op_open_or_close) {
 	std::string base = std::format("GameOverlay_InputEventStream_{}", GetCurrentProcessId());
@@ -475,6 +479,21 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM w, LPARAM l) {
 			BitBlt(hdc, 0, 0, g_back_w, g_back_h, g_back_dc, 0, 0, SRCCOPY);
 		}
 		EndPaint(hWnd, &ps);
+		return 0;
+	}
+	case WM_KEYDOWN: {
+		// F1..F4 = ручной перебор InputStream опкодов.
+		// opcode=0 = enable, opcode=1 = disable. Подтверждено эмпирически
+		// (gameoverlayui логирует "Overlay enable/disable requested by game").
+		if (w == VK_F1) { std::cout << "[F1] InputStream opcode=0 (enable)"  << std::endl; SendOverlayActivate(0); }
+		if (w == VK_F2) { std::cout << "[F2] InputStream opcode=1 (disable)" << std::endl; SendOverlayActivate(1); }
+		if (w == VK_F3) { std::cout << "[F3] InputStream opcode=2"           << std::endl; SendOverlayActivate(2); }
+		if (w == VK_F4) { std::cout << "[F4] InputStream opcode=3"           << std::endl; SendOverlayActivate(3); }
+		// Shift+Tab: дублируем то что Steam'овский хук должен делать сам.
+		//if (w == VK_TAB && (GetAsyncKeyState(VK_SHIFT) & 0x8000)) {
+		//	std::cout << "[Shift+Tab] InputStream opcode=1 (open overlay)" << std::endl;
+		//	SendOverlayActivate(1);
+		//}
 		return 0;
 	}
 	default: return DefWindowProc(hWnd, msg, w, l);
@@ -730,6 +749,24 @@ static void CreateGameWindow() {
 	                       nullptr, nullptr, wc.hInstance, nullptr);
 	ShowWindow(g_hwnd, SW_SHOW);
 	UpdateWindow(g_hwnd);
+
+	// Регистрируем raw input devices. Steam при показе overlay вызывает
+	// GetRegisteredRawInputDevices() и если ничего не найдёт — логирует
+	// "Failed getting currently registered raw input devices" и
+	// force-disable'ит overlay. Регистрация нашего окна как target'а для
+	// keyboard + mouse делает проверку успешной.
+	RAWINPUTDEVICE rid[2] = {};
+	rid[0].usUsagePage = 0x01;  // Generic Desktop Controls
+	rid[0].usUsage     = 0x06;  // Keyboard
+	rid[0].hwndTarget  = g_hwnd;
+	rid[1].usUsagePage = 0x01;
+	rid[1].usUsage     = 0x02;  // Mouse
+	rid[1].hwndTarget  = g_hwnd;
+	if (!RegisterRawInputDevices(rid, 2, sizeof(RAWINPUTDEVICE))) {
+		std::cout << "RegisterRawInputDevices failed: " << GetLastError() << std::endl;
+	} else {
+		std::cout << "Raw input registered (kbd+mouse) on hwnd=" << g_hwnd << std::endl;
+	}
 }
 
 int main() {
@@ -763,7 +800,7 @@ int main() {
 	// InputEventStream mapping). ~500ms обычно хватает.
 	Sleep(500);
 
-	SendOverlayActivate(0); // 0 = open
+	SendOverlayActivate(0); // 0 = enable (gameoverlayui: "Overlay enable requested by game")
 
 	// Готовим наш device_context. Конструктор класса сам ставит
 	// vtable-ptr на +0x00, остальные поля инициализированы default'ом.
@@ -774,13 +811,17 @@ int main() {
 	// Сам dispatcher этот флаг устанавливает в первом frame-setup'е, так
 	// что наша инициализация просто эмулирует «уже было».
 	dev.flag_72 = 1;
-	// secondary_stream = paint_stream alias — заставляет prolog
-	// M_ProcessPaintStream'а выставить var_E=1 (skip-forward) и пропустить
-	// все forward'ы в secondary. Без этого dispatcher упадёт на
-	// 0x100A032E с null deref `mov eax, [ecx]; call [eax+14h]`.
-	// M_present_update внутри сама зовёт M_ProcessPaintStream — поэтому
-	// нам надо выставить это поле до первого вызова present.
+	// secondary_stream = paint_stream alias. М_present_update делает 6-сек
+	// timeout проверку на secondary->GetLocalPending() — если истечёт без
+	// pending байт, force-disable overlay. Решение в общем виде — создать
+	// свой CSharedMemStream через M_MakeCSharedMemStream и держать в нём
+	// байт 0x04 (EndFrame) перед каждым call. Пока — alias, force-disable
+	// принимаем как known issue.
 	dev.secondary_stream = *R.pp_g_SharedPaintStream;
+	// TRY: g_SharedScreenshotStream работает в начале (нет force-disable),
+	// но dispatcher пишет paint-команды в screenshot канал, gameoverlayui
+	// ругается «Error reading screenshot stream» и наш процесс зависает в
+	// блокирующем write в полный кольцевой буфер. Нельзя.
 
 	std::cout << "device_context @ " << &dev
 	          << " vtable @ " << *reinterpret_cast<void**>(&dev) << std::endl;
