@@ -20,6 +20,59 @@
 #include <format>
 #include <iostream>
 #include <string>
+#include <unordered_map>
+
+#pragma comment(lib, "Msimg32")  // AlphaBlend
+
+// =====================================================================
+// GDI texture cache. Steam грузит текстуры (LoadTexture) и потом рисует
+// их сабrect'ами в DrawTexturedRect. Мы держим каждую текстуру как DIB
+// section (CreateDIBSection — даёт нам HBITMAP с прямым доступом к
+// пикселям через указатель). На DrawTexturedRect SelectObject в общий
+// memDC + AlphaBlend в окно.
+//
+// Атлас может приходить кусками (partial updates через update_x/update_y).
+// Реальная dim атласа Steam'у не передаётся прямо — у нас autosize:
+// расширяем DIB до (update_x+w, update_y+h) когда видим update за
+// пределами текущего размера.
+// =====================================================================
+struct GDITexture {
+	int     width = 0;
+	int     height = 0;
+	HBITMAP hbm = nullptr;
+	void*   dib_pixels = nullptr;  // top-down DIB, BGRA8 (32-bit BI_RGB)
+};
+
+static std::unordered_map<uint32_t, GDITexture> g_textures;
+static HDC                                       g_mem_dc = nullptr;
+
+// Back-buffer для всего кадра. Все DrawRect'ы blend'ятся в эту DIB
+// software-методом с color modulation, потом BitBlt в окно одной
+// операцией. Это дает корректный рендер где каждый glyph (= alpha-маска)
+// тонируется color_start'ом и накладывается на накопленный результат.
+static HDC       g_back_dc     = nullptr;
+static HBITMAP   g_back_hbm    = nullptr;
+static uint32_t* g_back_pixels = nullptr;
+static int       g_back_w      = 0;
+static int       g_back_h      = 0;
+// Главный цикл клирит back-buffer каждый кадр. Steam не всегда шлёт
+// DrawRect'ы в каждом нашем тике (FPS counter обновляется ~30Hz а
+// мы работаем на 60Hz). Если в кадре ничего не нарисовали, не
+// презентуем — окно сохраняет предыдущий кадр без мигания.
+static bool      g_drew_this_frame = false;
+
+// Forward decls — определены ниже, после g_hwnd.
+static void Tex_LoadOrUpdate(uint32_t id, uint32_t ux, uint32_t uy,
+                             uint32_t w, uint32_t h, const void* src);
+static void Tex_Delete(uint32_t id);
+static void Tex_Dump(uint32_t id, const GDITexture& tex);
+static void Tex_EnsureBackBuffer();
+static void Tex_ClearBackBuffer(uint32_t argb);
+static void Tex_PresentToWindow();
+static void Tex_DrawRect(uint32_t textureID,
+                         int dx, int dy, int dw, int dh,
+                         float u0, float v0, float u1, float v1,
+                         uint32_t color);
 
 // =====================================================================
 // Адреса в GameOverlayRenderer.dll. Image base 0x10000000.
@@ -91,26 +144,61 @@ public:
 	virtual void v2() {}
 
 	// ----- Slot 3: DrawTexturedRect. 13 dword args. -----
+	// Реверс case 3 в M_ProcessPaintStream (0x100a05c2):
+	//   - Dispatcher читает 52 байта (13 dword) из paint_stream'а
+	//   - Перетасовывает порядок при push'е в vtable[3]:
+	//     packet[0..7] (rect+UV)         → args 0..7
+	//     packet[12] (textureID)         → arg 8     ← последний dword пакета
+	//     packet[9..11] (color/gradient) → args 9..11
+	//     packet[8] (mystery float)      → arg 12    ← середина пакета
 	virtual void v3_DrawTexturedRect(
-		int32_t  x0, int32_t y0, int32_t x1, int32_t y1,
-		float    u0, float v0, float u1, float v1, float uk4,
-		uint32_t color_start, uint32_t color_end, uint32_t gradient,
-		uint32_t textureID)
+		int32_t  x0, int32_t y0, int32_t x1, int32_t y1,    // 0..3
+		float    u0, float v0, float u1, float v1,           // 4..7
+		uint32_t textureID,                                   // 8
+		uint32_t color_start, uint32_t color_end,             // 9..10
+		uint32_t gradient,                                    // 11
+		float    extra_float)                                 // 12 (назначение неясно)
 	{
-		printf("  [vt3 DrawRect] tex=%u rect=(%d,%d)-(%d,%d) col=%08X..%08X grad=%u\n",
-			textureID, x0, y0, x1, y1, color_start, color_end, gradient);
+		const int dw = x1 - x0;
+		const int dh = y1 - y0;
+		if (dw <= 0 || dh <= 0) return;
+
+		// Software pixel blend: текстура (часто white-on-alpha glyph)
+		// модулируется color_start'ом и накладывается на back-buffer.
+		// Каждый кадр back-buffer чистится в main loop'е.
+		Tex_DrawRect(textureID, x0, y0, dw, dh, u0, v0, u1, v1, color_start);
 	}
 
 	// ----- Slot 4: LoadTexture. 11 dword args. -----
+	// Реверс case 1 в M_ProcessPaintStream (0x100a0fa0):
+	//   - Dispatcher читает 32 байта (8 dword) — header пакета
+	//   - Затем malloc(pixelDataSize) + paint_stream->Read(buf, pixelDataSize)
+	//   - Вызывает vt[4] с реорганизацией:
+	//     packet[0]=textureID         → arg 0
+	//     bool(packet[2] != 0)         → arg 1 (full vs partial update)
+	//     packet[6], packet[7]         → args 2, 3 (update_x, update_y для partial)
+	//     packet[4]=width, packet[5]=height → args 4, 5
+	//     packet[3]=pixelDataSize       → arg 6
+	//     malloc'd pixelBuf             → arg 7
+	//     0x2 (константа в asm)         → arg 8 (format = R8G8B8A8 видимо)
+	//     width*4 (вычислено)           → arg 9 (stride)
+	//     &outOwns на стеке             → arg 10
 	// Если выставить *outOwns=0, dispatcher сам free()'нёт pixelBuf.
 	virtual void v4_LoadTexture(
-		uint32_t textureID, uint32_t arg1, uint32_t arg2, uint32_t arg3,
-		uint32_t arg4_width, uint32_t pixelDataSize, void* pixelBuf,
-		uint32_t format, uint32_t stride, uint32_t arg9,
-		uint8_t* outOwns)
+		uint32_t textureID,           // 0
+		uint32_t isPartialUpdate,     // 1 (bool)
+		uint32_t update_x,            // 2
+		uint32_t update_y,            // 3
+		uint32_t width,               // 4
+		uint32_t height,              // 5
+		uint32_t pixelDataSize,       // 6 (= width*height*4)
+		void*    pixelBuf,            // 7
+		uint32_t format,              // 8 (всегда 2 в текущей версии)
+		uint32_t stride,              // 9 (= width*4)
+		uint8_t* outOwns)             // 10
 	{
-		printf("  [vt4 LoadTexture] tex=%u w=%u sz=%u buf=%p fmt=%u stride=%u outOwns=%p\n",
-			textureID, arg4_width, pixelDataSize, pixelBuf, format, stride, outOwns);
+		Tex_LoadOrUpdate(textureID, update_x, update_y, width, height, pixelBuf);
+		// outOwns=0 → dispatcher сам free()'нёт pixelBuf после возврата.
 		if (outOwns) *outOwns = 0;
 	}
 
@@ -132,7 +220,7 @@ public:
 
 	// ----- Slot 12: DeleteTexture. 1 arg. -----
 	virtual void v12_DeleteTexture(uint32_t textureID) {
-		printf("  [vt12 DeleteTexture] tex=%u\n", textureID);
+		Tex_Delete(textureID);
 	}
 
 	// ----- Slot 13: ScreenshotComplete. 0 args. -----
@@ -379,7 +467,253 @@ static HWND g_hwnd = nullptr;
 static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM w, LPARAM l) {
 	switch (msg) {
 	case WM_DESTROY: PostQuitMessage(0); return 0;
+	case WM_ERASEBKGND: return 1; // мы сами рисуем фон, не давать GDI клирить
+	case WM_PAINT: {
+		PAINTSTRUCT ps;
+		HDC hdc = BeginPaint(hWnd, &ps);
+		if (g_back_dc) {
+			BitBlt(hdc, 0, 0, g_back_w, g_back_h, g_back_dc, 0, 0, SRCCOPY);
+		}
+		EndPaint(hWnd, &ps);
+		return 0;
+	}
 	default: return DefWindowProc(hWnd, msg, w, l);
+	}
+}
+
+// =====================================================================
+// GDI texture cache — реализации (forward-declared выше). g_hwnd теперь
+// в области видимости.
+// =====================================================================
+static void Tex_EnsureMemDC() {
+	if (g_mem_dc) return;
+	HDC w = GetDC(g_hwnd);
+	g_mem_dc = CreateCompatibleDC(w);
+	ReleaseDC(g_hwnd, w);
+}
+
+static void Tex_LoadOrUpdate(uint32_t id, uint32_t ux, uint32_t uy,
+                             uint32_t w, uint32_t h, const void* src)
+{
+	Tex_EnsureMemDC();
+	auto& tex = g_textures[id];
+
+	const int needed_w = (int)(ux + w);
+	const int needed_h = (int)(uy + h);
+
+	if (!tex.hbm || tex.width < needed_w || tex.height < needed_h) {
+		// Allocate / расширить — Steam не передаёт total atlas size явно,
+		// мы автоматически растим DIB до нужного.
+		const int new_w = (tex.width  > needed_w) ? tex.width  : needed_w;
+		const int new_h = (tex.height > needed_h) ? tex.height : needed_h;
+
+		BITMAPINFO bmi{};
+		bmi.bmiHeader.biSize        = sizeof(bmi.bmiHeader);
+		bmi.bmiHeader.biWidth       = new_w;
+		bmi.bmiHeader.biHeight      = -new_h;       // отрицательная = top-down DIB
+		bmi.bmiHeader.biPlanes      = 1;
+		bmi.bmiHeader.biBitCount    = 32;
+		bmi.bmiHeader.biCompression = BI_RGB;
+
+		void*   new_pixels = nullptr;
+		HBITMAP new_hbm = CreateDIBSection(g_mem_dc, &bmi, DIB_RGB_COLORS,
+		                                   &new_pixels, nullptr, 0);
+		if (!new_hbm) return;
+
+		// Копируем старые пиксели в новый (top-left aligned), если был.
+		if (tex.hbm && tex.dib_pixels) {
+			for (int row = 0; row < tex.height; ++row) {
+				memcpy((uint8_t*)new_pixels + (size_t)row * new_w * 4,
+				       (uint8_t*)tex.dib_pixels + (size_t)row * tex.width * 4,
+				       (size_t)tex.width * 4);
+			}
+			DeleteObject(tex.hbm);
+		}
+		tex.hbm        = new_hbm;
+		tex.dib_pixels = new_pixels;
+		tex.width      = new_w;
+		tex.height     = new_h;
+	}
+
+	// Скопировать sub-rect (w×h) из src в DIB по offset (ux, uy).
+	for (uint32_t row = 0; row < h; ++row) {
+		memcpy((uint8_t*)tex.dib_pixels + ((size_t)(uy + row) * tex.width + ux) * 4,
+		       (const uint8_t*)src + (size_t)row * w * 4,
+		       (size_t)w * 4);
+	}
+
+	Tex_Dump(id, tex);
+}
+
+// Dump текстуры в BMP — для дебага. Сохраняем текущее состояние DIB
+// прямо в файл с заголовками BMP. Топ-down с отрицательным biHeight,
+// современные viewer'ы (Paint, IrfanView) такое нормально показывают.
+// Лимит на ~30 dump'ов чтобы не засрать диск.
+static void Tex_Dump(uint32_t id, const GDITexture& tex) {
+	static int g_dump_seq = 0;
+	if (g_dump_seq >= 30) return;
+	if (!tex.dib_pixels || tex.width == 0 || tex.height == 0) return;
+
+	char filename[64];
+	snprintf(filename, sizeof(filename), "tex_%u_%03d.bmp", id, g_dump_seq++);
+
+	BITMAPFILEHEADER bfh{};
+	bfh.bfType    = 0x4D42; // 'BM'
+	bfh.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+	bfh.bfSize    = bfh.bfOffBits + (DWORD)tex.width * tex.height * 4;
+
+	BITMAPINFOHEADER bih{};
+	bih.biSize        = sizeof(bih);
+	bih.biWidth       = tex.width;
+	bih.biHeight      = -tex.height; // top-down
+	bih.biPlanes      = 1;
+	bih.biBitCount    = 32;
+	bih.biCompression = BI_RGB;
+	bih.biSizeImage   = (DWORD)tex.width * tex.height * 4;
+
+	FILE* f = fopen(filename, "wb");
+	if (!f) return;
+	fwrite(&bfh, sizeof(bfh), 1, f);
+	fwrite(&bih, sizeof(bih), 1, f);
+	fwrite(tex.dib_pixels, bih.biSizeImage, 1, f);
+	fclose(f);
+
+	printf("  [dump] %s (%dx%d, %u bytes)\n", filename, tex.width, tex.height,
+		(unsigned)bih.biSizeImage);
+}
+
+static void Tex_Delete(uint32_t id) {
+	auto it = g_textures.find(id);
+	if (it == g_textures.end()) return;
+	if (it->second.hbm) DeleteObject(it->second.hbm);
+	g_textures.erase(it);
+}
+
+// =====================================================================
+// Back-buffer + software pixel blend.
+// Каждый кадр: clear → серия Tex_DrawRect (накапливают результат) →
+// BitBlt в окно. Это даёт корректный «layered alpha» рендер с
+// модуляцией glyph'а по color_start.
+// =====================================================================
+static void Tex_EnsureBackBuffer() {
+	if (g_back_dc) return;
+	if (!g_hwnd)   return;
+
+	RECT rc;
+	GetClientRect(g_hwnd, &rc);
+	g_back_w = rc.right  > 0 ? rc.right  : 800;
+	g_back_h = rc.bottom > 0 ? rc.bottom : 600;
+
+	HDC win = GetDC(g_hwnd);
+	g_back_dc = CreateCompatibleDC(win);
+
+	BITMAPINFO bmi{};
+	bmi.bmiHeader.biSize        = sizeof(bmi.bmiHeader);
+	bmi.bmiHeader.biWidth       = g_back_w;
+	bmi.bmiHeader.biHeight      = -g_back_h;       // top-down
+	bmi.bmiHeader.biPlanes      = 1;
+	bmi.bmiHeader.biBitCount    = 32;
+	bmi.bmiHeader.biCompression = BI_RGB;
+
+	void* px = nullptr;
+	g_back_hbm    = CreateDIBSection(g_back_dc, &bmi, DIB_RGB_COLORS, &px, nullptr, 0);
+	g_back_pixels = (uint32_t*)px;
+	if (g_back_hbm) SelectObject(g_back_dc, g_back_hbm);
+
+	ReleaseDC(g_hwnd, win);
+}
+
+static void Tex_ClearBackBuffer(uint32_t argb) {
+	Tex_EnsureBackBuffer();
+	if (!g_back_pixels) return;
+	const int n = g_back_w * g_back_h;
+	for (int i = 0; i < n; ++i) g_back_pixels[i] = argb;
+}
+
+static void Tex_PresentToWindow() {
+	if (!g_back_dc) return;
+	HDC win = GetDC(g_hwnd);
+	BitBlt(win, 0, 0, g_back_w, g_back_h, g_back_dc, 0, 0, SRCCOPY);
+	ReleaseDC(g_hwnd, win);
+}
+
+static void Tex_DrawRect(uint32_t textureID,
+                         int dx, int dy, int dw, int dh,
+                         float u0, float v0, float u1, float v1,
+                         uint32_t color)
+{
+	Tex_EnsureBackBuffer();
+	if (!g_back_pixels || dw <= 0 || dh <= 0) return;
+
+	const int c_a = (color >> 24) & 0xFF;
+	const int c_r = (color >> 16) & 0xFF;
+	const int c_g = (color >>  8) & 0xFF;
+	const int c_b = (color >>  0) & 0xFF;
+	if (c_a == 0) return; // полностью прозрачный fill
+
+	auto it = g_textures.find(textureID);
+	const GDITexture* tex = (it == g_textures.end()) ? nullptr : &it->second;
+	const uint32_t* tpx = (tex && tex->dib_pixels) ? (const uint32_t*)tex->dib_pixels : nullptr;
+	const int       tw  = tex ? tex->width  : 0;
+	const int       th  = tex ? tex->height : 0;
+
+	// Clip to back buffer
+	const int x0 = (dx > 0) ? dx : 0;
+	const int y0 = (dy > 0) ? dy : 0;
+	const int x1 = ((dx + dw) < g_back_w) ? (dx + dw) : g_back_w;
+	const int y1 = ((dy + dh) < g_back_h) ? (dy + dh) : g_back_h;
+	if (x0 >= x1 || y0 >= y1) return;
+
+	g_drew_this_frame = true;
+
+	const float u_per_dx = (u1 - u0) / (float)dw;
+	const float v_per_dy = (v1 - v0) / (float)dh;
+
+	for (int py = y0; py < y1; ++py) {
+		const float v  = v0 + (py - dy + 0.5f) * v_per_dy;
+		int   sy = (int)(v * th);
+		if (tw && th) {
+			if (sy < 0)        sy = 0;
+			else if (sy >= th) sy = th - 1;
+		}
+
+		uint32_t* dst_row = g_back_pixels + (size_t)py * g_back_w;
+
+		for (int px = x0; px < x1; ++px) {
+			// Sample texture (white if no texture).
+			int t_b = 255, t_g = 255, t_r = 255, t_a = 255;
+			if (tpx && tw && th) {
+				const float u = u0 + (px - dx + 0.5f) * u_per_dx;
+				int sx = (int)(u * tw);
+				if (sx < 0)       sx = 0;
+				else if (sx >= tw) sx = tw - 1;
+				const uint32_t tp = tpx[(size_t)sy * tw + sx];
+				t_b = (tp >>  0) & 0xFF;
+				t_g = (tp >>  8) & 0xFF;
+				t_r = (tp >> 16) & 0xFF;
+				t_a = (tp >> 24) & 0xFF;
+			}
+
+			// Modulate by color_start (per-channel multiply).
+			const int m_a = (t_a * c_a + 127) / 255;
+			if (m_a == 0) continue;
+			const int m_r = (t_r * c_r + 127) / 255;
+			const int m_g = (t_g * c_g + 127) / 255;
+			const int m_b = (t_b * c_b + 127) / 255;
+
+			// Straight-alpha blend onto dst.
+			const uint32_t dp = dst_row[px];
+			const int d_b = (dp >>  0) & 0xFF;
+			const int d_g = (dp >>  8) & 0xFF;
+			const int d_r = (dp >> 16) & 0xFF;
+
+			const int inv_a = 255 - m_a;
+			const int o_b = (m_b * m_a + d_b * inv_a + 127) / 255;
+			const int o_g = (m_g * m_a + d_g * inv_a + 127) / 255;
+			const int o_r = (m_r * m_a + d_r * inv_a + 127) / 255;
+
+			dst_row[px] = 0xFF000000u | ((uint32_t)o_r << 16) | ((uint32_t)o_g << 8) | (uint32_t)o_b;
+		}
 	}
 }
 
@@ -471,7 +805,18 @@ int main() {
 		//   5. timeBeginPeriod + Sleep для frame-pacing
 		// Через naked thunk Call_M_present_update — он явно `mov ecx, this; call`,
 		// что MSVC RTCC видит как обычный __cdecl-вызов и не паникует на ABI mismatch.
+
+		// Чистим back-buffer тёмно-серым (видно где overlay рисует).
+		Tex_ClearBackBuffer(0xFF202020);
+		g_drew_this_frame = false;
+
 		Call_M_present_update(&dev);
+
+		// Презентуем только если в этом кадре что-то нарисовали — иначе
+		// окно сохраняет содержимое предыдущего кадра (FPS counter
+		// обновляется не каждый наш тик).
+		if (g_drew_this_frame)
+			Tex_PresentToWindow();
 
 		Sleep(16); // ~60 fps
 		SteamAPI_RunCallbacks();
