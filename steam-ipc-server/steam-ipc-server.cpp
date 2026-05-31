@@ -61,6 +61,8 @@ static int       g_back_h      = 0;
 // презентуем — окно сохраняет предыдущий кадр без мигания.
 static bool      g_drew_this_frame = false;
 
+extern HWND g_hwnd;
+
 // Forward decls — определены ниже, после g_hwnd.
 static void Tex_LoadOrUpdate(uint32_t id, uint32_t ux, uint32_t uy,
                              uint32_t w, uint32_t h, const void* src);
@@ -125,6 +127,14 @@ struct CSharedMemStream;
 // dispatcher читает напрямую: secondary_stream@+0x6C, flag_72@+0x72,
 // frametime@+0xAC. Pad'ы на нужные оффсеты.
 // =====================================================================
+
+struct SharedTextureObject {
+	SharedTextureObject* texture0 = this; // 0x0
+	SharedTextureObject* texture4 = this; // 0x4
+	SharedTextureObject* texture8 = this; // 0x8
+	int16_t unknownC = 257; // 0xC
+	int8_t pad[0x28 - 0x10]{};
+};
 
 #pragma pack(push, 4)
 class GDIFakeRenderer {
@@ -216,7 +226,14 @@ public:
 	}
 
 	virtual void v10() {}
-	virtual void v11() {}
+
+	// ----- (My reverse) Slot 11: Screen size -----
+	virtual void v11_ScreenSize(int32_t* width, int32_t* height) {
+		RECT clientRect;
+		GetClientRect(g_hwnd, &clientRect);
+		*width = clientRect.right - clientRect.left;
+		*height = clientRect.bottom - clientRect.top;
+	}
 
 	// ----- Slot 12: DeleteTexture. 1 arg. -----
 	virtual void v12_DeleteTexture(uint32_t textureID) {
@@ -239,7 +256,13 @@ public:
 	virtual void v22(int) {}    // в DLL = nullsub_2 (`ret 4`)
 	virtual void v23() {}
 	virtual void v24() {}
-	virtual void v25() {}
+
+	// ------ Slot 25 (my reverse): GetOutputBounds -----
+	virtual void v25_GetOutputBounds(int32_t* x, int32_t* y, int32_t* width, int32_t* height) {
+		*x = 0;
+		*y = 0;
+		v11_ScreenSize(width, height);
+	}
 
 	// ----- Slot 26: GetClassName → const char*. 0 args. -----
 	virtual const char* v26_GetClassName() { return "GDIFakeRenderer"; }
@@ -259,15 +282,19 @@ public:
 	uint32_t pad_04 = 0;
 	uint32_t frame_lo = 0;     // +0x08
 	uint32_t frame_hi = 0;     // +0x0C
-	uint8_t  pad_10[0x6C - 0x10]{};
+	uint8_t  pad_10[0x38 - 0x10]{};
+	DWORD    perfomance_counter = 0; // +0x38
+	uint8_t  pad_3C[0x6C - 0x3C]{};
 	void*    secondary_stream = nullptr; // +0x6C
 	uint8_t  pad_70[0x72 - 0x70]{};
 	uint8_t  flag_72 = 0;      // +0x72
 	uint8_t  flag_73 = 0;      // +0x73
 	uint8_t  pad_74[0x90 - 0x74]{};
-	void*    shared_tex_obj_90 = nullptr; // +0x90
+	void* shared_tex_obj_90 = (void*)0x10000; // +0x90
 	uint8_t  pad_94[0x98 - 0x94]{};
-	void*    shared_tex_obj_98 = nullptr; // +0x98
+	// unsafe. Fixes nullptr crash at .text:100A084F
+	// Buf now crashes at .text:100A06C0, (probably sub_100A35A0 breaks stack?)
+	void*    shared_tex_obj_98 = new SharedTextureObject; // +0x98
 	uint8_t  pad_9C[0xAC - 0x9C]{};
 	float    frametime = 0.f;  // +0xAC
 	uint8_t  pad_B0[0x200 - 0xB0]{};
@@ -275,6 +302,7 @@ public:
 #pragma pack(pop)
 
 static_assert(offsetof(GDIFakeRenderer, frame_lo) == 0x08, "");
+static_assert(offsetof(GDIFakeRenderer, perfomance_counter) == 0x38, "");
 static_assert(offsetof(GDIFakeRenderer, secondary_stream) == 0x6C, "");
 static_assert(offsetof(GDIFakeRenderer, flag_72) == 0x72, "");
 static_assert(offsetof(GDIFakeRenderer, flag_73) == 0x73, "");
@@ -750,11 +778,13 @@ static void CreateGameWindow() {
 	ShowWindow(g_hwnd, SW_SHOW);
 	UpdateWindow(g_hwnd);
 
-	// Регистрируем raw input devices. Steam при показе overlay вызывает
-	// GetRegisteredRawInputDevices() и если ничего не найдёт — логирует
-	// "Failed getting currently registered raw input devices" и
-	// force-disable'ит overlay. Регистрация нашего окна как target'а для
-	// keyboard + mouse делает проверку успешной.
+	// Регистрация raw input devices (нужна для прохождения проверки в
+	// M_present_update перед показом overlay) — ВРЕМЕННО ОТКЛЮЧЕНА:
+	// с ней Steam идёт глубже в show-sequence, делает синхронные Win32
+	// вызовы к нашему окну, а main-thread сидит в M_present_update и не
+	// пампит сообщения → deadlock после vt13. Восстановим когда переедем
+	// на multi-thread рендер либо сделаем своё secondary_stream решение.
+	#if 0
 	RAWINPUTDEVICE rid[2] = {};
 	rid[0].usUsagePage = 0x01;  // Generic Desktop Controls
 	rid[0].usUsage     = 0x06;  // Keyboard
@@ -762,11 +792,8 @@ static void CreateGameWindow() {
 	rid[1].usUsagePage = 0x01;
 	rid[1].usUsage     = 0x02;  // Mouse
 	rid[1].hwndTarget  = g_hwnd;
-	if (!RegisterRawInputDevices(rid, 2, sizeof(RAWINPUTDEVICE))) {
-		std::cout << "RegisterRawInputDevices failed: " << GetLastError() << std::endl;
-	} else {
-		std::cout << "Raw input registered (kbd+mouse) on hwnd=" << g_hwnd << std::endl;
-	}
+	RegisterRawInputDevices(rid, 2, sizeof(RAWINPUTDEVICE));
+	#endif
 }
 
 int main() {
@@ -789,18 +816,18 @@ int main() {
 	ResolvedRenderer R;
 	if (!ResolveRenderer(R)) return 1;
 
-	PatchOverlayEnabled(R.p_g_IsOverlayEnabled);
+	//PatchOverlayEnabled(R.p_g_IsOverlayEnabled);
 
 	CreateGameWindow();
 
 	// Триггерим спавн gameoverlayui64.exe и активацию через InputStream.
-	WritePIDStreamSpawnRecord(480, g_hwnd);
+	//WritePIDStreamSpawnRecord(480, g_hwnd);
 
 	// Подождём пока gameoverlayui подключит IPC streams (= появится наш
 	// InputEventStream mapping). ~500ms обычно хватает.
 	Sleep(500);
 
-	SendOverlayActivate(0); // 0 = enable (gameoverlayui: "Overlay enable requested by game")
+	//SendOverlayActivate(1); // 0 = enable (gameoverlayui: "Overlay enable requested by game")
 
 	// Готовим наш device_context. Конструктор класса сам ставит
 	// vtable-ptr на +0x00, остальные поля инициализированы default'ом.
@@ -822,6 +849,9 @@ int main() {
 	// но dispatcher пишет paint-команды в screenshot канал, gameoverlayui
 	// ругается «Error reading screenshot stream» и наш процесс зависает в
 	// блокирующем write в полный кольцевой буфер. Нельзя.
+
+	// !! needs to be setted !!
+	//dev.shared_tex_obj_98 = (void*)0x10000;
 
 	std::cout << "device_context @ " << &dev
 	          << " vtable @ " << *reinterpret_cast<void**>(&dev) << std::endl;
@@ -850,6 +880,13 @@ int main() {
 		// Чистим back-buffer тёмно-серым (видно где overlay рисует).
 		Tex_ClearBackBuffer(0xFF202020);
 		g_drew_this_frame = false;
+
+		uint64_t(*overlay_get_perfomance)() = reinterpret_cast<uint64_t(*)()>(
+			reinterpret_cast<char*>(GetModuleHandleA("GameOverlayRenderer.dll")) + 0x9C610
+		);
+		//dev.perfomance_counter = overlay_get_perfomance();
+
+		//reinterpret_cast<char*>(GetModuleHandleA("GameOverlayRenderer.dll"))[0x124504] = 0;
 
 		Call_M_present_update(&dev);
 
