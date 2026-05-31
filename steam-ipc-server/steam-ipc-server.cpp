@@ -92,9 +92,16 @@ static void Tex_DrawRect(uint32_t textureID,
 // При апдейте Steam адреса перепроверять — добавим resolver через сигнатуру
 // если будет ломаться.
 // =====================================================================
+// Offsets для GameOverlayRenderer.dll сборки от 2026-05-09.
+// Если Steam обновится — пересчитать через IDA. Якоря для поиска:
+//   - M_present_update — единственный data_ref на "Forcing internal overlay disable"
+//   - M_ProcessPaintStream — call'ится из M_present_update со вторым аргументом
+//     dword_1013495C (g_SharedPaintStream)
+//   - vtable размер concrete renderer'а = 28 слотов (был 27 до 2026-05).
+//     Новый слот вставлен между нашими v21 и v22(int) — см. ниже.
 struct RendererOffsets {
-	uintptr_t M_ProcessPaintStream  = 0xA02F0;
-	uintptr_t M_present_update      = 0xA18C0;
+	uintptr_t M_ProcessPaintStream  = 0xA0330;
+	uintptr_t M_present_update      = 0xA1900;
 	uintptr_t g_IsOverlayEnabled    = 0x134974;
 	uintptr_t g_SharedPaintStream   = 0x13495C;
 	uintptr_t g_SharedInputStream   = 0x134958;
@@ -253,19 +260,24 @@ public:
 	virtual void v19() {}
 	virtual void v20() {}
 	virtual void v21() {}
-	virtual void v22(int) {}    // в DLL = nullsub_2 (`ret 4`)
-	virtual void v23() {}
+	// Slot 22 — НОВЫЙ в build от 2026-05-09. В DLL = sub_100862E0 (impl с
+	// stack-frame'ом + dword_1012443C global). До этого update'а слот 22 был
+	// `ret 4` thunk — теперь thunk переехал на slot 23. Все наши overridden
+	// слоты до 22 (0..13) на своих местах.
+	virtual void v22() {}
+	virtual void v23(int) {}    // в DLL = nullsub_2 (`ret 4`), бывш. slot 22
 	virtual void v24() {}
+	virtual void v25() {}
 
-	// ------ Slot 25 (my reverse): GetOutputBounds -----
-	virtual void v25_GetOutputBounds(int32_t* x, int32_t* y, int32_t* width, int32_t* height) {
+	// ------ Slot 26: GetOutputBounds (was slot 25 before 2026-05) -----
+	virtual void v26_GetOutputBounds(int32_t* x, int32_t* y, int32_t* width, int32_t* height) {
 		*x = 0;
 		*y = 0;
 		v11_ScreenSize(width, height);
 	}
 
-	// ----- Slot 26: GetClassName → const char*. 0 args. -----
-	virtual const char* v26_GetClassName() { return "GDIFakeRenderer"; }
+	// ----- Slot 27: GetClassName → const char*. 0 args. Was slot 26. -----
+	virtual const char* v27_GetClassName() { return "GDIFakeRenderer"; }
 
 	// =================================================================
 	// Поля. Vtable-ptr на +0x00 (компилятор), наши поля начинаются
@@ -881,10 +893,10 @@ int main() {
 		Tex_ClearBackBuffer(0xFF202020);
 		g_drew_this_frame = false;
 
-		uint64_t(*overlay_get_perfomance)() = reinterpret_cast<uint64_t(*)()>(
-			reinterpret_cast<char*>(GetModuleHandleA("GameOverlayRenderer.dll")) + 0x9C610
-		);
-		//dev.perfomance_counter = overlay_get_perfomance();
+		// Performance counter ([this+0x38]) Steam пишет сам в начале
+		// M_present_update — нам это делать не надо. Старый offset 0x9C610
+		// в новой DLL (2026-05) попадает в середину функции, что сразу убивало
+		// main()'овский stack frame.
 
 		//reinterpret_cast<char*>(GetModuleHandleA("GameOverlayRenderer.dll"))[0x124504] = 0;
 

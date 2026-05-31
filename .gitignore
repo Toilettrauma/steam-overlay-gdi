@@ -21,7 +21,18 @@ CMakeUserPresets.json
 # IDE
 .idea/
 .vscode/
+.claude/
+
+# IDA
+*.i64
+*.id0
+*.id1
+*.id2
+*.nam
+*.til
+*.id3
 
 # Misc
 Thumbs.db
 *.log
+*.bmp
