@@ -1,7 +1,7 @@
 #include "gdi_render.h"
-#include "steam-ipc-server.h"  // g_hwnd
 
 #include <cstdio>
+#include <cstring>
 #include <unordered_map>
 
 struct GDITexture {
@@ -12,21 +12,12 @@ struct GDITexture {
 };
 
 static std::unordered_map<uint32_t, GDITexture> g_textures;
-static HDC g_mem_dc = nullptr;
 
-HDC       g_back_dc     = nullptr;
-static HBITMAP   g_back_hbm    = nullptr;
-static uint32_t* g_back_pixels = nullptr;
+// External back-buffer — caller's pixels. Updated each SteamOverlay_RenderFrame.
+uint32_t* g_back_pixels = nullptr;
 int       g_back_w      = 0;
 int       g_back_h      = 0;
 bool      g_drew_this_frame = false;
-
-static void Tex_EnsureMemDC() {
-	if (g_mem_dc) return;
-	HDC w = GetDC(g_hwnd);
-	g_mem_dc = CreateCompatibleDC(w);
-	ReleaseDC(g_hwnd, w);
-}
 
 // Dump текстуры в BMP — для дебага. Лимит на ~30 dump'ов чтобы не засрать диск.
 static void Tex_Dump(uint32_t id, const GDITexture& tex) {
@@ -36,36 +27,12 @@ static void Tex_Dump(uint32_t id, const GDITexture& tex) {
 
 	char filename[64];
 	snprintf(filename, sizeof(filename), "tex_%u_%03d.bmp", id, g_dump_seq++);
-
-	BITMAPFILEHEADER bfh{};
-	bfh.bfType    = 0x4D42; // 'BM'
-	bfh.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
-	bfh.bfSize    = bfh.bfOffBits + (DWORD)tex.width * tex.height * 4;
-
-	BITMAPINFOHEADER bih{};
-	bih.biSize        = sizeof(bih);
-	bih.biWidth       = tex.width;
-	bih.biHeight      = -tex.height; // top-down
-	bih.biPlanes      = 1;
-	bih.biBitCount    = 32;
-	bih.biCompression = BI_RGB;
-	bih.biSizeImage   = (DWORD)tex.width * tex.height * 4;
-
-	FILE* f = fopen(filename, "wb");
-	if (!f) return;
-	fwrite(&bfh, sizeof(bfh), 1, f);
-	fwrite(&bih, sizeof(bih), 1, f);
-	fwrite(tex.dib_pixels, bih.biSizeImage, 1, f);
-	fclose(f);
-
-	printf("  [dump] %s (%dx%d, %u bytes)\n", filename, tex.width, tex.height,
-		(unsigned)bih.biSizeImage);
+	Tex_SaveToBMP(filename, (const uint32_t*)tex.dib_pixels, tex.width, tex.height);
 }
 
 void Tex_LoadOrUpdate(uint32_t id, uint32_t ux, uint32_t uy,
                       uint32_t w, uint32_t h, const void* src)
 {
-	Tex_EnsureMemDC();
 	auto& tex = g_textures[id];
 
 	const int needed_w = (int)(ux + w);
@@ -86,7 +53,9 @@ void Tex_LoadOrUpdate(uint32_t id, uint32_t ux, uint32_t uy,
 		bmi.bmiHeader.biCompression = BI_RGB;
 
 		void*   new_pixels = nullptr;
-		HBITMAP new_hbm = CreateDIBSection(g_mem_dc, &bmi, DIB_RGB_COLORS,
+		// CreateDIBSection с NULL DC — допустимо для BI_RGB, DC не нужен
+		// потому что мы не блитим из этих DIB'ов в screen DC.
+		HBITMAP new_hbm = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS,
 		                                   &new_pixels, nullptr, 0);
 		if (!new_hbm) return;
 
@@ -122,87 +91,31 @@ void Tex_Delete(uint32_t id) {
 	g_textures.erase(it);
 }
 
-void Tex_OnWindowResize() {
-	// Pure tear-down: следующий Tex_ClearBackBuffer вызовет Tex_EnsureBackBuffer,
-	// который пересоздаст DIB под текущий GetClientRect. Steam узнает новый
-	// размер через v11_ScreenSize / v26_GetOutputBounds (они тоже динамические).
-	if (g_back_hbm) DeleteObject(g_back_hbm);
-	if (g_back_dc)  DeleteDC(g_back_dc);
-	g_back_hbm    = nullptr;
-	g_back_dc     = nullptr;
-	g_back_pixels = nullptr;
-	g_back_w      = 0;
-	g_back_h      = 0;
-}
-
-static void Tex_EnsureBackBuffer() {
-	if (g_back_dc) return;
-	if (!g_hwnd)   return;
-
-	RECT rc;
-	GetClientRect(g_hwnd, &rc);
-	g_back_w = rc.right  > 0 ? rc.right  : 800;
-	g_back_h = rc.bottom > 0 ? rc.bottom : 600;
-
-	HDC win = GetDC(g_hwnd);
-	g_back_dc = CreateCompatibleDC(win);
-
-	BITMAPINFO bmi{};
-	bmi.bmiHeader.biSize        = sizeof(bmi.bmiHeader);
-	bmi.bmiHeader.biWidth       = g_back_w;
-	bmi.bmiHeader.biHeight      = -g_back_h;       // top-down
-	bmi.bmiHeader.biPlanes      = 1;
-	bmi.bmiHeader.biBitCount    = 32;
-	bmi.bmiHeader.biCompression = BI_RGB;
-
-	void* px = nullptr;
-	g_back_hbm    = CreateDIBSection(g_back_dc, &bmi, DIB_RGB_COLORS, &px, nullptr, 0);
-	g_back_pixels = (uint32_t*)px;
-	if (g_back_hbm) SelectObject(g_back_dc, g_back_hbm);
-
-	ReleaseDC(g_hwnd, win);
-}
-
-void Tex_ClearBackBuffer(uint32_t argb) {
-	Tex_EnsureBackBuffer();
-	if (!g_back_pixels) return;
-	const int n = g_back_w * g_back_h;
-	for (int i = 0; i < n; ++i) g_back_pixels[i] = argb;
-}
-
-void Tex_SaveBackBufferToBMP(const char* filename) {
-	if (!g_back_pixels || g_back_w <= 0 || g_back_h <= 0) return;
+void Tex_SaveToBMP(const char* filename,
+                   const uint32_t* pixels, int width, int height)
+{
+	if (!pixels || width <= 0 || height <= 0) return;
 
 	BITMAPFILEHEADER bfh{};
 	bfh.bfType    = 0x4D42; // 'BM'
 	bfh.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
-	bfh.bfSize    = bfh.bfOffBits + (DWORD)g_back_w * g_back_h * 4;
+	bfh.bfSize    = bfh.bfOffBits + (DWORD)width * height * 4;
 
 	BITMAPINFOHEADER bih{};
 	bih.biSize        = sizeof(bih);
-	bih.biWidth       = g_back_w;
-	bih.biHeight      = -g_back_h;  // top-down
+	bih.biWidth       = width;
+	bih.biHeight      = -height;       // top-down
 	bih.biPlanes      = 1;
 	bih.biBitCount    = 32;
 	bih.biCompression = BI_RGB;
-	bih.biSizeImage   = (DWORD)g_back_w * g_back_h * 4;
+	bih.biSizeImage   = (DWORD)width * height * 4;
 
 	FILE* f = fopen(filename, "wb");
 	if (!f) return;
 	fwrite(&bfh, sizeof(bfh), 1, f);
 	fwrite(&bih, sizeof(bih), 1, f);
-	fwrite(g_back_pixels, bih.biSizeImage, 1, f);
+	fwrite(pixels, bih.biSizeImage, 1, f);
 	fclose(f);
-
-	printf("  [screenshot] saved: %s (%dx%d, %u bytes)\n",
-	       filename, g_back_w, g_back_h, (unsigned)bih.biSizeImage);
-}
-
-void Tex_PresentToWindow() {
-	if (!g_back_dc) return;
-	HDC win = GetDC(g_hwnd);
-	BitBlt(win, 0, 0, g_back_w, g_back_h, g_back_dc, 0, 0, SRCCOPY);
-	ReleaseDC(g_hwnd, win);
 }
 
 void Tex_DrawRect(uint32_t textureID,
@@ -210,7 +123,6 @@ void Tex_DrawRect(uint32_t textureID,
                   float u0, float v0, float u1, float v1,
                   uint32_t color)
 {
-	Tex_EnsureBackBuffer();
 	if (!g_back_pixels || dw <= 0 || dh <= 0) return;
 
 	const int c_a = (color >> 24) & 0xFF;
@@ -262,7 +174,7 @@ void Tex_DrawRect(uint32_t textureID,
 				t_a = (tp >> 24) & 0xFF;
 			}
 
-			// Modulate by color_start (per-channel multiply).
+			// Modulate by color (per-channel multiply).
 			const int m_a = (t_a * c_a + 127) / 255;
 			if (m_a == 0) continue;
 			const int m_r = (t_r * c_r + 127) / 255;

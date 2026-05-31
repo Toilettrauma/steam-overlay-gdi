@@ -273,11 +273,12 @@ extern "C" void __fastcall Handler_CaptureScreenshot(
 	g_screenshot_requested = true;
 }
 
-// Вызывается из main loop после Tex_PresentToWindow если g_screenshot_requested.
-// Здесь back-buffer содержит свежее-rendered'нутый кадр.
+// Вызывается из public API после Present (back-buffer = готовый кадр).
 void TakeScreenshotNow() {
-	extern HDC g_back_dc;
-	extern int g_back_w, g_back_h;
+	if (!g_back_pixels || g_back_w <= 0 || g_back_h <= 0) return;
+
+	const int W = g_back_w, H = g_back_h;
+	const size_t rgb_bytes = (size_t)W * H * 3;
 
 	// 1. Локальный BMP — debug удобство.
 	char filename[64];
@@ -286,30 +287,14 @@ void TakeScreenshotNow() {
 	snprintf(filename, sizeof(filename),
 	         "screenshot_%04d%02d%02d_%02d%02d%02d.bmp",
 	         st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-	Tex_SaveBackBufferToBMP(filename);
+	Tex_SaveToBMP(filename, g_back_pixels, W, H);
+	printf("  [screenshot] saved: %s\n", filename);
 
-	// 2. Steam library upload — нужен RGB24 (3 bytes/px), у нас BGRA32 (4 bytes/px).
-	if (g_back_w <= 0 || g_back_h <= 0 || !g_back_dc) return;
+	// 2. Steam library upload — нужен RGB24 (3 bytes/px), у нас BGRA32.
+	auto* rgb = (uint8_t*)malloc(rgb_bytes);
+	if (!rgb) return;
 
-	const int W = g_back_w, H = g_back_h;
-	const size_t bgra_bytes = (size_t)W * H * 4;
-	const size_t rgb_bytes  = (size_t)W * H * 3;
-
-	auto* bgra = (uint8_t*)malloc(bgra_bytes);
-	auto* rgb  = (uint8_t*)malloc(rgb_bytes);
-	if (!bgra || !rgb) { free(bgra); free(rgb); return; }
-
-	BITMAPINFO bmi{};
-	bmi.bmiHeader.biSize        = sizeof(bmi.bmiHeader);
-	bmi.bmiHeader.biWidth       = W;
-	bmi.bmiHeader.biHeight      = -H;  // top-down
-	bmi.bmiHeader.biPlanes      = 1;
-	bmi.bmiHeader.biBitCount    = 32;
-	bmi.bmiHeader.biCompression = BI_RGB;
-	HBITMAP hbm = (HBITMAP)GetCurrentObject(g_back_dc, OBJ_BITMAP);
-	GetDIBits(g_back_dc, hbm, 0, H, bgra, &bmi, DIB_RGB_COLORS);
-
-	// BGRA → RGB swizzle. В DIB byte order: B,G,R,A. WriteScreenshot ждёт R,G,B.
+	const uint8_t* bgra = (const uint8_t*)g_back_pixels;
 	for (int i = 0; i < W * H; ++i) {
 		rgb[i*3 + 0] = bgra[i*4 + 2];  // R from BGRA[2]
 		rgb[i*3 + 1] = bgra[i*4 + 1];  // G
@@ -324,7 +309,6 @@ void TakeScreenshotNow() {
 		printf("  [screenshot] SteamScreenshots() unavailable\n");
 	}
 
-	free(bgra);
 	free(rgb);
 }
 

@@ -1,10 +1,13 @@
-// Общие forward-declarations и shared globals.
+// Internal shared header — общий g_hwnd.
+//
+// Определён в steam_overlay.cpp (public API impl). Читается из:
+//   - fake_renderer.cpp: Handler_ScreenSize / GetOutputBounds / GetHWND
+//
+// Не часть public API. Демо steam-ipc-server.cpp хранит свой HWND отдельно
+// и передаёт его через SteamOverlay_Init.
 
 #pragma once
 
 #include <Windows.h>
 
-// Окно нашего «процесса игры». Используется в gdi_render (back-buffer),
-// fake_renderer (v11_ScreenSize), ipc_streams (PIDStream device_handle).
-// Определено в steam-ipc-server.cpp (main TU).
 extern HWND g_hwnd;
