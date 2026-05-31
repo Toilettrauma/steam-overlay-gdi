@@ -133,6 +133,15 @@ int main() {
 		return 1;
 	}
 
+	LARGE_INTEGER qpc_freq, qpc0, qpc1;
+	QueryPerformanceFrequency(&qpc_freq);
+	int frames = 0;
+	double total_render_ms = 0.0;
+	LARGE_INTEGER last_print;
+	QueryPerformanceCounter(&last_print);
+	printf("[perf] timing started, qpc_freq=%lld\n", qpc_freq.QuadPart);
+	fflush(stdout);
+
 	MSG msg{};
 	while (true) {
 		while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -147,11 +156,28 @@ int main() {
 		// чтобы было где Steam'у overlay блендить.
 		BB_ClearToColor(g_bb, 0xFF202020);
 
+		QueryPerformanceCounter(&qpc0);
 		SteamOverlay_RenderFrame(g_bb.pixels, g_bb.width, g_bb.height);
+		QueryPerformanceCounter(&qpc1);
+		total_render_ms += (qpc1.QuadPart - qpc0.QuadPart) * 1000.0 / qpc_freq.QuadPart;
 
 		BB_BlitToWindow(hwnd, g_bb);
 
-		Sleep(16);
+		// Каждую секунду печатаем средний avg-RenderFrame и общий FPS.
+		++frames;
+		LARGE_INTEGER now; QueryPerformanceCounter(&now);
+		double elapsed_s = (now.QuadPart - last_print.QuadPart) / (double)qpc_freq.QuadPart;
+		if (elapsed_s >= 1.0) {
+			double avg_render_ms = total_render_ms / frames;
+			double fps           = frames / elapsed_s;
+			printf("[perf] %.1f FPS, RenderFrame avg=%.2f ms\n", fps, avg_render_ms);
+			fflush(stdout);
+			frames = 0;
+			total_render_ms = 0.0;
+			last_print = now;
+		}
+
+		Sleep(1);  // диагностический минимум — Steam сам тротлит внутри
 	}
 done:
 	SteamOverlay_Shutdown();

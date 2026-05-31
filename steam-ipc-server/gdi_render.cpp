@@ -19,17 +19,6 @@ int       g_back_w      = 0;
 int       g_back_h      = 0;
 bool      g_drew_this_frame = false;
 
-// Dump текстуры в BMP — для дебага. Лимит на ~30 dump'ов чтобы не засрать диск.
-static void Tex_Dump(uint32_t id, const GDITexture& tex) {
-	static int g_dump_seq = 0;
-	if (g_dump_seq >= 30) return;
-	if (!tex.dib_pixels || tex.width == 0 || tex.height == 0) return;
-
-	char filename[64];
-	snprintf(filename, sizeof(filename), "tex_%u_%03d.bmp", id, g_dump_seq++);
-	Tex_SaveToBMP(filename, (const uint32_t*)tex.dib_pixels, tex.width, tex.height);
-}
-
 void Tex_LoadOrUpdate(uint32_t id, uint32_t ux, uint32_t uy,
                       uint32_t w, uint32_t h, const void* src)
 {
@@ -80,8 +69,6 @@ void Tex_LoadOrUpdate(uint32_t id, uint32_t ux, uint32_t uy,
 		       (const uint8_t*)src + (size_t)row * w * 4,
 		       (size_t)w * 4);
 	}
-
-	Tex_Dump(id, tex);
 }
 
 void Tex_Delete(uint32_t id) {

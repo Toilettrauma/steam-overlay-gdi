@@ -54,8 +54,6 @@ static void* g_vtable_storage[64] = {};
 // (Поэтому Handler'а для dtor нет — слот указывает на DLL'евый thunk.)
 
 extern "C" void __fastcall Handler_FrameStart(GDIFakeRenderer* /*ecx*/, void* /*edx*/) {
-	static int n = 0;
-	if (n++ < 5) printf("  [vt1 FrameStart]\n");
 }
 
 // Slot 3: DrawTexturedRect. 13 dword args.
@@ -71,17 +69,10 @@ extern "C" void __fastcall Handler_DrawTexturedRect(
 	int32_t  x0, int32_t y0, int32_t x1, int32_t y1,    // 0..3
 	float    u0, float v0, float u1, float v1,           // 4..7
 	uint32_t textureID,                                   // 8
-	uint32_t color_start, uint32_t color_end,             // 9..10
-	uint32_t gradient,                                    // 11
-	float    extra_float)                                 // 12
+	uint32_t color_start, uint32_t /*color_end*/,         // 9..10
+	uint32_t /*gradient*/,                                // 11
+	float    /*extra_float*/)                             // 12
 {
-	static int n = 0;
-	if (n++ < 15) {
-		printf("  [vt3 DrawTex] tex=%u rect=(%d,%d)-(%d,%d) uv=(%.3f,%.3f)-(%.3f,%.3f) "
-			"col=0x%08x col_end=0x%08x grad=%u extra=%f\n",
-			textureID, x0, y0, x1, y1, u0, v0, u1, v1,
-			color_start, color_end, gradient, extra_float);
-	}
 	const int dw = x1 - x0;
 	const int dh = y1 - y0;
 	if (dw <= 0 || dh <= 0) return;
@@ -161,16 +152,6 @@ extern "C" void __fastcall Handler_SetChromePaintSource(
 	if (slot >= 3) slot = 0;
 
 	const uint8_t* pixels = mapped + (size_t)slot * slot_bytes;
-
-	static int n = 0;
-	if (n++ < 5) {
-		const uint32_t* first_px = (const uint32_t*)pixels;
-		printf("  [vt5 SetChromePaintSource] tex=%u W=%d H=%d slot=%d sync=0x%08lx "
-			"first_4px=%08x %08x %08x %08x\n",
-			arg2_textureID, W, H, slot, s,
-			first_px[0], first_px[1], first_px[2], first_px[3]);
-	}
-
 	Tex_LoadOrUpdate(arg2_textureID, 0, 0, (uint32_t)W, (uint32_t)H, pixels);
 }
 
@@ -182,16 +163,12 @@ extern "C" void __fastcall Handler_SetChromePaintSource(
 //   args 8..14: текстура + цвет + флаги (точная семантика не реверсена)
 extern "C" void __fastcall Handler_SharedTexA(
 	GDIFakeRenderer* /*ecx*/, void* /*edx*/,
-	int32_t x0, int32_t y0, int32_t x1, int32_t y1,
-	float u0, float v0, float u1, float v1,
-	uint32_t a8, uint32_t maybe_textureID,
-	int a10, int a11, int a12, int a13, int a14)
+	int32_t /*x0*/, int32_t /*y0*/, int32_t /*x1*/, int32_t /*y1*/,
+	float /*u0*/, float /*v0*/, float /*u1*/, float /*v1*/,
+	uint32_t /*a8*/, uint32_t /*maybe_textureID*/,
+	int /*a10*/, int /*a11*/, int /*a12*/, int /*a13*/, int /*a14*/)
 {
-	static int n = 0;
-	if (n++ < 5) {
-		printf("  [vt6 SharedTexA] rect=(%d,%d)-(%d,%d) uv=(%.2f,%.2f)-(%.2f,%.2f) a8=%u tex=%u a10..14=%d,%d,%d,%d,%d\n",
-			x0, y0, x1, y1, u0, v0, u1, v1, a8, maybe_textureID, a10, a11, a12, a13, a14);
-	}
+	// no-op — нужен правильный arity (15 args, ret 60) чтобы стек не порушить
 }
 
 // Slot 8: SharedTexB. Case 17 вторая ветка (новые пиксели в shared mem или
@@ -207,27 +184,18 @@ extern "C" void __fastcall Handler_SharedTexA(
 //   args 16: outOwns* (бит = "renderer забрал buffer себе, dispatcher не free'ит")
 extern "C" void __fastcall Handler_SharedTexB(
 	GDIFakeRenderer* /*ecx*/, void* /*edx*/,
-	int32_t x0, int32_t y0, int32_t x1, int32_t y1,
-	float u0, float v0, float u1, float v1,
-	uint32_t a8, uint32_t maybe_textureID,
-	uint32_t pixelDataSize, void* pixelBuf,
-	int width, int height,
-	int a14, int a15, char* outOwns)
+	int32_t /*x0*/, int32_t /*y0*/, int32_t /*x1*/, int32_t /*y1*/,
+	float /*u0*/, float /*v0*/, float /*u1*/, float /*v1*/,
+	uint32_t /*a8*/, uint32_t /*maybe_textureID*/,
+	uint32_t /*pixelDataSize*/, void* /*pixelBuf*/,
+	int /*width*/, int /*height*/,
+	int /*a14*/, int /*a15*/, char* outOwns)
 {
-	static int n = 0;
-	if (n++ < 5) {
-		printf("  [vt8 SharedTexB] rect=(%d,%d)-(%d,%d) uv=(%.2f,%.2f)-(%.2f,%.2f) "
-			"a8=%u tex=%u size=%u buf=%p w=%d h=%d a14=%d a15=%d\n",
-			x0, y0, x1, y1, u0, v0, u1, v1,
-			a8, maybe_textureID, pixelDataSize, pixelBuf, width, height, a14, a15);
-	}
 	if (outOwns) *outOwns = 0;  // dispatcher сам free()'нёт pixelBuf
 }
 
 // Slot 9: post-frame setup. 0 args.
 extern "C" void __fastcall Handler_PostFrame(GDIFakeRenderer* /*ecx*/, void* /*edx*/) {
-	static int n = 0;
-	if (n++ < 5) printf("  [vt9 PostFrame]\n");
 }
 
 // Slot 11: ScreenSize. Записывает в два outparam'а размер нашего окна.
@@ -254,7 +222,6 @@ extern "C" void __fastcall Handler_DeleteTexture(
 extern "C" void __fastcall Handler_ScreenshotComplete(
 	GDIFakeRenderer* /*ecx*/, void* /*edx*/)
 {
-	printf("  [vt13 ScreenshotComplete]\n");
 }
 
 // Запрос на скриншот — main loop вычитывает после Present (back-buffer
