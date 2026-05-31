@@ -2,6 +2,7 @@
 .vs/
 *.user
 *.suo
+enc_temp_folder/
 
 # CMake build output
 out/

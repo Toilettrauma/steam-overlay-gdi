@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <unordered_map>
 
 // ---------------------------------------------------------------
 // Версионный layout. Build 2026-05-09 — see project_renderer_vtables.md
@@ -65,10 +66,17 @@ extern "C" void __fastcall Handler_DrawTexturedRect(
 	int32_t  x0, int32_t y0, int32_t x1, int32_t y1,    // 0..3
 	float    u0, float v0, float u1, float v1,           // 4..7
 	uint32_t textureID,                                   // 8
-	uint32_t color_start, uint32_t /*color_end*/,         // 9..10
-	uint32_t /*gradient*/,                                // 11
-	float    /*extra_float*/)                             // 12
+	uint32_t color_start, uint32_t color_end,             // 9..10
+	uint32_t gradient,                                    // 11
+	float    extra_float)                                 // 12
 {
+	static int n = 0;
+	if (n++ < 15) {
+		printf("  [vt3 DrawTex] tex=%u rect=(%d,%d)-(%d,%d) uv=(%.3f,%.3f)-(%.3f,%.3f) "
+			"col=0x%08x col_end=0x%08x grad=%u extra=%f\n",
+			textureID, x0, y0, x1, y1, u0, v0, u1, v1,
+			color_start, color_end, gradient, extra_float);
+	}
 	const int dw = x1 - x0;
 	const int dh = y1 - y0;
 	if (dw <= 0 || dh <= 0) return;
@@ -100,11 +108,65 @@ extern "C" void __fastcall Handler_LoadTexture(
 // pointer на shared-texture metadata + handle. Реально для нашего GDI-host'а
 // мы не используем chrome paint buffers (это для CEF/steamwebhelper), но
 // слот ОБЯЗАН иметь правильную арность чтобы стек чистился.
+// Chrome paint buffer struct passed as arg1 в slot 5 (наш реверс):
+//   [+0]  void*    mapped_pixels    — указатель на shared mem (MapViewOfFile result)
+//   [+4]  void*    vtable_or_magic  — стабильный, не используем
+//   [+8]  HANDLE   file_mapping     — handle на shared mem
+//   [+12] int      flag0            — 0
+//   [+16] int      state            — обычно -1 (sentinel)
+//   [+20] int      width
+//   [+24] int      height
+//
+// Layout shared region (size = 12*W*H + 52):
+//   [0           .. 4*W*H)     slot 0 pixels (BGRA8)
+//   [4*W*H       .. 8*W*H)     slot 1 pixels
+//   [8*W*H       .. 12*W*H)    slot 2 pixels
+//   [12*W*H      .. 12*W*H+48) 3 × 16-byte slot metadata (dirty rect)
+//   [12*W*H+48   .. +52)       atomic sync (биты 2-3 = producer's last slot)
+//
+// Mirror'им логику COverlayGLRenderer::slot5 (sub_10086490): атомарно вычитываем
+// producer's current slot, копируем пиксели оттуда в наш кэш.
+struct ChromePaintBufDesc {
+	void*    mapped_pixels;
+	void*    vtable_or_magic;
+	uint32_t handle;
+	uint32_t flag0;
+	int32_t  state;
+	int32_t  width;
+	int32_t  height;
+};
+
 extern "C" void __fastcall Handler_SetChromePaintSource(
 	GDIFakeRenderer* /*ecx*/, void* /*edx*/,
-	uint32_t /*shared_texture_meta*/, uint32_t /*handle*/)
+	uint32_t arg1_paint_buf_struct, uint32_t arg2_textureID)
 {
-	// no-op — компилятор сам генерит ret 8 по подсчёту stack-аргументов
+	if (!arg1_paint_buf_struct) return;
+	const auto* desc = (const ChromePaintBufDesc*)(uintptr_t)arg1_paint_buf_struct;
+	auto* mapped = (uint8_t*)desc->mapped_pixels;
+	if (!mapped) return;
+	const int W = desc->width;
+	const int H = desc->height;
+	if (W <= 0 || H <= 0 || W > 8192 || H > 8192) return;
+
+	// Triple-buffer atomic — биты 2-3 = последний slot записанный producer'ом.
+	const size_t slot_bytes = (size_t)W * H * 4;
+	volatile long* sync = (volatile long*)(mapped + 3 * slot_bytes + 48);
+	const long s = *sync;
+	int slot = (s >> 2) & 3;
+	if (slot >= 3) slot = 0;
+
+	const uint8_t* pixels = mapped + (size_t)slot * slot_bytes;
+
+	static int n = 0;
+	if (n++ < 5) {
+		const uint32_t* first_px = (const uint32_t*)pixels;
+		printf("  [vt5 SetChromePaintSource] tex=%u W=%d H=%d slot=%d sync=0x%08lx "
+			"first_4px=%08x %08x %08x %08x\n",
+			arg2_textureID, W, H, slot, s,
+			first_px[0], first_px[1], first_px[2], first_px[3]);
+	}
+
+	Tex_LoadOrUpdate(arg2_textureID, 0, 0, (uint32_t)W, (uint32_t)H, pixels);
 }
 
 // Slot 6: SharedTexA. Case 17 первая ветка (texture УЖЕ есть в renderer'е,
