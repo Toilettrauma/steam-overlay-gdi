@@ -4,6 +4,7 @@ add_executable (steam-ipc-server
     "steam-ipc-server.h"
     "dll_resolver.cpp"
     "dll_resolver.h"
+    "fake_renderer.cpp"
     "fake_renderer.h"
     "gdi_render.cpp"
     "gdi_render.h"

@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <Windows.h>
 
-class GDIFakeRenderer;       // fwd-decl: dispatcher работает с этим типом
+struct GDIFakeRenderer;      // fwd-decl: dispatcher работает с этим типом
 struct CSharedMemStream;     // непрозрачный, передаём только указатель
 
 struct RendererOffsets {

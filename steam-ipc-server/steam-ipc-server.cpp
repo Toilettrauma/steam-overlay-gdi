@@ -116,9 +116,10 @@ int main() {
 
 	//SendOverlayActivate(1);
 
-	// Готовим наш device_context. Конструктор класса сам ставит
-	// vtable-ptr на +0x00, остальные поля инициализированы default'ом.
+	// Готовим наш device_context. POD struct — InitFakeRenderer заполняет
+	// vtable storage и привязывает к dev->vtable.
 	GDIFakeRenderer dev;
+	InitGDIFakeRenderer(&dev, kLayout_2026_05, R.base);
 	// flag_72 = 1 заставляет dispatcher пропустить весь first-switch (LUT
 	// + frame-setup путь, который зовёт vtable[1]/[9]). Каждый opcode идёт
 	// напрямую во second switch — меньше потенциальных vtable-вызовов.
