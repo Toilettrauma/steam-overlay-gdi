@@ -11,20 +11,21 @@
 // в memory для деталей реверса.
 // ---------------------------------------------------------------
 const VtableLayout kLayout_2026_05 = {
-	.total_slots             = 28,
-	.slot_dtor               = 0,
-	.slot_FrameStart         = 1,
-	.slot_DrawTexturedRect   = 3,
-	.slot_LoadTexture        = 4,
-	.slot_SharedTexA         = 6,
-	.slot_SharedTexB         = 8,
-	.slot_PostFrame          = 9,
-	.slot_ScreenSize         = 11,
-	.slot_DeleteTexture      = 12,
-	.slot_ScreenshotComplete = 13,
-	.slot_RetFour            = 23,
-	.slot_GetOutputBounds    = 26,
-	.slot_GetClassName       = 27,
+	.total_slots              = 28,
+	.slot_dtor                = 0,
+	.slot_FrameStart          = 1,
+	.slot_DrawTexturedRect    = 3,
+	.slot_LoadTexture         = 4,
+	.slot_SetChromePaintSource = 5,
+	.slot_SharedTexA          = 6,
+	.slot_SharedTexB          = 8,
+	.slot_PostFrame           = 9,
+	.slot_ScreenSize          = 11,
+	.slot_DeleteTexture       = 12,
+	.slot_ScreenshotComplete  = 13,
+	.slot_RetFour             = 23,
+	.slot_GetOutputBounds     = 26,
+	.slot_GetClassName        = 27,
 };
 
 // ---------------------------------------------------------------
@@ -94,16 +95,66 @@ extern "C" void __fastcall Handler_LoadTexture(
 	if (outOwns) *outOwns = 0;  // dispatcher сам free()'нёт pixelBuf
 }
 
-// Slots 6/8: SharedTex variants. Арность не реверсена — __debugbreak() чтобы
-// сразу узнать когда Steam вдруг их позовёт. ret N*4 наугад мог бы порушить
-// стек.
-extern "C" void __fastcall Handler_SharedTexA_TRAP(GDIFakeRenderer*, void*) {
-	printf("  [vt6 SharedTexA TRAP]\n");
-	__debugbreak();
+// Slot 5: SetChromePaintSource (моё название). 2 args. Зовётся из
+// sub_100A35E0 после успешного открытия Chrome paint buffer'а — передаёт
+// pointer на shared-texture metadata + handle. Реально для нашего GDI-host'а
+// мы не используем chrome paint buffers (это для CEF/steamwebhelper), но
+// слот ОБЯЗАН иметь правильную арность чтобы стек чистился.
+extern "C" void __fastcall Handler_SetChromePaintSource(
+	GDIFakeRenderer* /*ecx*/, void* /*edx*/,
+	uint32_t /*shared_texture_meta*/, uint32_t /*handle*/)
+{
+	// no-op — компилятор сам генерит ret 8 по подсчёту stack-аргументов
 }
-extern "C" void __fastcall Handler_SharedTexB_TRAP(GDIFakeRenderer*, void*) {
-	printf("  [vt8 SharedTexB TRAP]\n");
-	__debugbreak();
+
+// Slot 6: SharedTexA. Case 17 первая ветка (texture УЖЕ есть в renderer'е,
+// shared mem не несёт новых пикселей). 15 args, ret 60. Имена аргументов
+// — гипотеза по аналогии со slot 3 (DrawTexturedRect):
+//   args 0..3: rect x0,y0,x1,y1
+//   args 4..7: uv u0,v0,u1,v1
+//   args 8..14: текстура + цвет + флаги (точная семантика не реверсена)
+extern "C" void __fastcall Handler_SharedTexA(
+	GDIFakeRenderer* /*ecx*/, void* /*edx*/,
+	int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+	float u0, float v0, float u1, float v1,
+	uint32_t a8, uint32_t maybe_textureID,
+	int a10, int a11, int a12, int a13, int a14)
+{
+	static int n = 0;
+	if (n++ < 5) {
+		printf("  [vt6 SharedTexA] rect=(%d,%d)-(%d,%d) uv=(%.2f,%.2f)-(%.2f,%.2f) a8=%u tex=%u a10..14=%d,%d,%d,%d,%d\n",
+			x0, y0, x1, y1, u0, v0, u1, v1, a8, maybe_textureID, a10, a11, a12, a13, a14);
+	}
+}
+
+// Slot 8: SharedTexB. Case 17 вторая ветка (новые пиксели в shared mem или
+// в saved-stream). 17 args, ret 68. По реверсу case 17:
+//   args 0..3: rect
+//   args 4..7: uv
+//   args 8: ?
+//   args 9: textureID (?)
+//   args 10: pixelDataSize
+//   args 11: pixelBuf (malloc'нутый dispatcher'ом из shared mem)
+//   args 12..13: width, height
+//   args 14..15: ?
+//   args 16: outOwns* (бит = "renderer забрал buffer себе, dispatcher не free'ит")
+extern "C" void __fastcall Handler_SharedTexB(
+	GDIFakeRenderer* /*ecx*/, void* /*edx*/,
+	int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+	float u0, float v0, float u1, float v1,
+	uint32_t a8, uint32_t maybe_textureID,
+	uint32_t pixelDataSize, void* pixelBuf,
+	int width, int height,
+	int a14, int a15, char* outOwns)
+{
+	static int n = 0;
+	if (n++ < 5) {
+		printf("  [vt8 SharedTexB] rect=(%d,%d)-(%d,%d) uv=(%.2f,%.2f)-(%.2f,%.2f) "
+			"a8=%u tex=%u size=%u buf=%p w=%d h=%d a14=%d a15=%d\n",
+			x0, y0, x1, y1, u0, v0, u1, v1,
+			a8, maybe_textureID, pixelDataSize, pixelBuf, width, height, a14, a15);
+	}
+	if (outOwns) *outOwns = 0;  // dispatcher сам free()'нёт pixelBuf
 }
 
 // Slot 9: post-frame setup. 0 args.
@@ -177,12 +228,13 @@ void InitGDIFakeRenderer(GDIFakeRenderer* dev, const VtableLayout& layout, HMODU
 	}
 
 	// Override slots:
-	g_vtable_storage[layout.slot_dtor]               = thunk_ret4;  // 1 arg
-	g_vtable_storage[layout.slot_FrameStart]         = (void*)&Handler_FrameStart;
-	g_vtable_storage[layout.slot_DrawTexturedRect]   = (void*)&Handler_DrawTexturedRect;
-	g_vtable_storage[layout.slot_LoadTexture]        = (void*)&Handler_LoadTexture;
-	g_vtable_storage[layout.slot_SharedTexA]         = (void*)&Handler_SharedTexA_TRAP;
-	g_vtable_storage[layout.slot_SharedTexB]         = (void*)&Handler_SharedTexB_TRAP;
+	g_vtable_storage[layout.slot_dtor]                 = thunk_ret4;  // 1 arg
+	g_vtable_storage[layout.slot_FrameStart]           = (void*)&Handler_FrameStart;
+	g_vtable_storage[layout.slot_DrawTexturedRect]     = (void*)&Handler_DrawTexturedRect;
+	g_vtable_storage[layout.slot_LoadTexture]          = (void*)&Handler_LoadTexture;
+	g_vtable_storage[layout.slot_SetChromePaintSource] = (void*)&Handler_SetChromePaintSource;
+	g_vtable_storage[layout.slot_SharedTexA]           = (void*)&Handler_SharedTexA;
+	g_vtable_storage[layout.slot_SharedTexB]           = (void*)&Handler_SharedTexB;
 	g_vtable_storage[layout.slot_PostFrame]          = (void*)&Handler_PostFrame;
 	g_vtable_storage[layout.slot_ScreenSize]         = (void*)&Handler_ScreenSize;
 	g_vtable_storage[layout.slot_DeleteTexture]      = (void*)&Handler_DeleteTexture;

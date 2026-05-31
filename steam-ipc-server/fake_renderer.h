@@ -35,8 +35,12 @@ struct VtableLayout {
 	int slot_FrameStart;         // 1  (arity 0)
 	int slot_DrawTexturedRect;   // 3  (arity 13)
 	int slot_LoadTexture;        // 4  (arity 11)
-	int slot_SharedTexA;         // 6  (TRAP — арность не реверсена)
-	int slot_SharedTexB;         // 8  (TRAP)
+	// Slot 5 (arity 2) — Steam зовёт его из sub_100A35E0 (Chrome paint buffer
+	// setup). Если оставить дефолтным nullsub_1 (ret 0), 8 байт со стека не
+	// чистятся → корраптится сохранённый esi → AV при следующем чтении [esi].
+	int slot_SetChromePaintSource; // 5 (arity 2)
+	int slot_SharedTexA;         // 6  (arity 15 — case 17 первая ветка)
+	int slot_SharedTexB;         // 8  (arity 17 — case 17 вторая ветка)
 	int slot_PostFrame;          // 9  (arity 0)
 	int slot_ScreenSize;         // 11 (arity 2 outparams)
 	int slot_DeleteTexture;      // 12 (arity 1)
