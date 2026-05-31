@@ -1,8 +1,8 @@
-#include "fake_renderer.h"
+#include "FakeRenderer.hpp"
 
-#include "gdi_render.h"
-#include "steam-ipc-server.h"  // g_hwnd
-#include "steam_loader.h"
+#include "GdiRender.hpp"
+#include "SteamIpcServer.hpp"  // g_hwnd
+#include "SteamLoader.hpp"
 
 #include "Steam/steam_api.h"  // ISteamScreenshots::WriteScreenshot
 
@@ -11,7 +11,7 @@
 #include <cstring>
 #include <unordered_map>
 
-// Defined in steam_overlay.cpp — даёт нам runtime-загруженный SteamFns
+// Defined in SteamOverlay.cpp — даёт нам runtime-загруженный SteamFns
 // (через него SteamScreenshots()-аналог).
 extern const SteamFns& GetSteamFns();
 
@@ -85,7 +85,7 @@ extern "C" void __fastcall Handler_DrawTexturedRect(
 }
 
 // Slot 4: LoadTexture. 11 dword args.
-// Реверс case 1 в M_ProcessPaintStream (см. fake_renderer.h историю)
+// Реверс case 1 в M_ProcessPaintStream (см. FakeRenderer.hpp историю)
 extern "C" void __fastcall Handler_LoadTexture(
 	GDIFakeRenderer* /*ecx*/, void* /*edx*/,
 	uint32_t textureID,

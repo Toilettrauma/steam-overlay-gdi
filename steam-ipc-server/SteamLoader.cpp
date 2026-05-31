@@ -1,4 +1,4 @@
-#include "steam_loader.h"
+#include "SteamLoader.hpp"
 
 #include "Steam/steam_api.h"  // ISteamFriends, ISteamScreenshots, version macros
 

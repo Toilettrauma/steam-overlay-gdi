@@ -1,6 +1,6 @@
 // Resolve адресов в GameOverlayRenderer.dll (32-bit, in our process).
 //
-// Все RVA вычисляются runtime'ом сканом сигнатур (см. dll_resolver.cpp,
+// Все RVA вычисляются runtime'ом сканом сигнатур (см. DllResolver.cpp,
 // ResolveOffsetsViaSig). Якоря — это уникальные строки и idiom'ы в коде
 // DLL которые переживают пересборку. Если Steam меняет лог-строки или
 // меняет паттерн вызова M_ProcessPaintStream — сигнатуры протухнут,

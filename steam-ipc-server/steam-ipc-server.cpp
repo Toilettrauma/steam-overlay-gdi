@@ -11,8 +11,8 @@
 //   2. После каждого кадра отрендеренной сцены: SteamOverlay_RenderFrame(...)
 //   3. SteamOverlay_Shutdown() в конце.
 
-#include "steam_overlay.h"
-#include "steam-ipc-server.h"  // extern HWND g_hwnd
+#include "SteamOverlay.hpp"
+#include "SteamIpcServer.hpp"  // extern HWND g_hwnd
 
 #define WIN32_MEAN_AND_LEAN
 #include <Windows.h>

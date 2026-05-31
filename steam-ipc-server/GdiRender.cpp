@@ -1,4 +1,4 @@
-#include "gdi_render.h"
+#include "GdiRender.hpp"
 
 #include <cstdio>
 #include <cstring>

@@ -1,7 +1,7 @@
 // steam-ipc-server.cpp: скелет читалки Steam-overlay IPC (paint stream),
 // дамп распарсенных команд в консоль.
 
-#include "steam-ipc-server.h"
+#include "SteamIpcServer.hpp"
 #include "Steam/steam_api.h"
 
 #define WIN32_MEAN_AND_LEAN

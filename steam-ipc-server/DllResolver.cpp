@@ -1,4 +1,4 @@
-#include "dll_resolver.h"
+#include "DllResolver.hpp"
 
 #include <iostream>
 #include <cstring>

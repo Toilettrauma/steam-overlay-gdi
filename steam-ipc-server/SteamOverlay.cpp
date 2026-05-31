@@ -1,13 +1,13 @@
-#include "steam_overlay.h"
+#include "SteamOverlay.hpp"
 
 #include "Steam/steam_api.h"  // ISteamFriends
 
-#include "dll_resolver.h"
-#include "fake_renderer.h"
-#include "gdi_render.h"
-#include "ipc_streams.h"
-#include "steam-ipc-server.h"  // extern HWND g_hwnd
-#include "steam_loader.h"
+#include "DllResolver.hpp"
+#include "FakeRenderer.hpp"
+#include "GdiRender.hpp"
+#include "IpcStreams.hpp"
+#include "SteamIpcServer.hpp"  // extern HWND g_hwnd
+#include "SteamLoader.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -23,7 +23,7 @@ namespace {
 	SteamFns         g_steam;
 }
 
-// Используется fake_renderer.cpp для screenshot upload.
+// Используется FakeRenderer.cpp для screenshot upload.
 const SteamFns& GetSteamFns() { return g_steam; }
 
 bool SteamOverlay_Init(uint32_t appid, HWND hwnd) {
