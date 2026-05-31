@@ -26,23 +26,25 @@ namespace {
 // Используется FakeRenderer.cpp для screenshot upload.
 const SteamFns& GetSteamFns() { return g_steam; }
 
-bool SteamOverlay_Init(uint32_t appid, HWND hwnd) {
+bool SteamOverlay_Init(HWND hwnd, uint32_t appid) {
 	if (g_initialized) return true;
 	if (!hwnd) return false;
 
-	// AppId env-vars — некоторые компоненты Steam'а смотрят туда.
-	char appid_str[16];
-	snprintf(appid_str, sizeof(appid_str), "%u", appid);
-	SetEnvironmentVariableA("SteamAppId",          appid_str);
-	SetEnvironmentVariableA("SteamGameId",         appid_str);
-	SetEnvironmentVariableA("SteamOverlayGameId",  appid_str);
+	if (appid != 0) {
+		// AppId env-vars — некоторые компоненты Steam'а смотрят туда.
+		char appid_str[16];
+		snprintf(appid_str, sizeof(appid_str), "%u", appid);
+		SetEnvironmentVariableA("SteamAppId",          appid_str);
+		SetEnvironmentVariableA("SteamGameId",         appid_str);
+		SetEnvironmentVariableA("SteamOverlayGameId",  appid_str);
+	}
 
 	if (!LoadSteamApi(g_steam)) {
 		std::cout << "[steam_overlay] steam_api.dll unavailable" << std::endl;
 		return false;
 	}
 
-	if (g_steam.RestartAppIfNecessary(appid)) {
+	if (appid != 0 && g_steam.RestartAppIfNecessary(appid)) {
 		std::cout << "[steam_overlay] Restart through Steam, please" << std::endl;
 		UnloadSteamApi(g_steam);
 		return false;
@@ -64,14 +66,6 @@ bool SteamOverlay_Init(uint32_t appid, HWND hwnd) {
 	}
 
 	g_hwnd = hwnd;
-
-	// Подождём пока gameoverlayui64 поднимется и подключит IPC streams.
-	Sleep(500);
-
-	// Сообщаем gameoverlayui наш HWND через PIDStream — без этого cursor
-	// mapping ломается (overlay читает global cursor, ScreenToClient не
-	// делает).
-	WritePIDStreamSpawnRecord(appid, hwnd);
 
 	// Raw input на наше окно — без этого M_present_update force-disable'ит
 	// overlay при попытке открыть (Failed getting currently registered

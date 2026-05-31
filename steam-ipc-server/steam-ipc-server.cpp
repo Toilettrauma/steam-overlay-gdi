@@ -7,7 +7,7 @@
 // видно.
 //
 // Для интеграции с реальной игрой нужно только:
-//   1. SteamOverlay_Init(appid, your_hwnd)
+//   1. SteamOverlay_Init(your_hwnd, appid)  // appid опционален
 //   2. После каждого кадра отрендеренной сцены: SteamOverlay_RenderFrame(...)
 //   3. SteamOverlay_Shutdown() в конце.
 
@@ -128,7 +128,7 @@ int main() {
 	HWND hwnd = CreateDemoWindow();
 	BB_EnsureSize(hwnd, g_bb);
 
-	if (!SteamOverlay_Init(/*appid*/ 480, hwnd)) {
+	if (!SteamOverlay_Init(hwnd, /*appid*/ 480)) {
 		std::cout << "SteamOverlay_Init failed" << std::endl;
 		return 1;
 	}

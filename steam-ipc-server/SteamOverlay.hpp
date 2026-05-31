@@ -19,14 +19,19 @@ extern "C" {
 
 // Инициализация. Делать ОДИН РАЗ после CreateWindow + ShowWindow.
 //
-//   appid: Steam AppID к которой подключаемся (480 = Spacewar для тестов).
 //   hwnd:  ваше окно. Должно быть видимым (overlay использует его HWND для
 //          cursor mapping и raw input). Raw input регистрируется на это
 //          окно — caller НЕ должен сам RegisterRawInputDevices.
+//   appid: опционально. Если передан — выставляем env vars (SteamAppId/
+//          SteamGameId/SteamOverlayGameId) и зовём RestartAppIfNecessary,
+//          чтобы запуск произошёл через Steam если он не был. Если 0
+//          (по умолчанию) — пропускаем эти шаги, Steam определяет AppID
+//          сам через steam_appid.txt, существующие env vars, или launcher
+//          context.
 //
 // Возвращает false если: Steam не запущен, SteamAPI_Init упал, или
 // GameOverlayRenderer.dll не загружен (Steam отключил overlay в настройках).
-bool SteamOverlay_Init(uint32_t appid, HWND hwnd);
+bool SteamOverlay_Init(HWND hwnd, uint32_t appid = 0);
 
 // Per-frame: блендит overlay UI поверх ваших пикселей.
 //
