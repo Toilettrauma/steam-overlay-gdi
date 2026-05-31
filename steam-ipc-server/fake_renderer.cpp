@@ -2,13 +2,18 @@
 
 #include "gdi_render.h"
 #include "steam-ipc-server.h"  // g_hwnd
+#include "steam_loader.h"
 
-#include "Steam/steam_api.h"   // ISteamScreenshots::WriteScreenshot
+#include "Steam/steam_api.h"  // ISteamScreenshots::WriteScreenshot
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
+
+// Defined in steam_overlay.cpp — даёт нам runtime-загруженный SteamFns
+// (через него SteamScreenshots()-аналог).
+extern const SteamFns& GetSteamFns();
 
 // ---------------------------------------------------------------
 // Версионный layout. Build 2026-05-09 — see project_renderer_vtables.md
@@ -268,7 +273,7 @@ void TakeScreenshotNow() {
 		rgb[i*3 + 2] = bgra[i*4 + 0];  // B from BGRA[0]
 	}
 
-	auto* ss = SteamScreenshots();
+	auto* ss = GetSteamScreenshots(GetSteamFns());
 	if (ss) {
 		ScreenshotHandle h = ss->WriteScreenshot(rgb, (uint32)rgb_bytes, W, H);
 		printf("  [screenshot] uploaded to Steam library, handle=%u\n", h);

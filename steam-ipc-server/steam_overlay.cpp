@@ -1,12 +1,13 @@
 #include "steam_overlay.h"
 
-#include "Steam/steam_api.h"
+#include "Steam/steam_api.h"  // ISteamFriends
 
 #include "dll_resolver.h"
 #include "fake_renderer.h"
 #include "gdi_render.h"
 #include "ipc_streams.h"
 #include "steam-ipc-server.h"  // extern HWND g_hwnd
+#include "steam_loader.h"
 
 #include <cstdint>
 #include <cstring>
@@ -19,7 +20,11 @@ namespace {
 	ResolvedRenderer g_resolved;
 	char             g_secondary_stream_buf[0x200];
 	bool             g_initialized = false;
+	SteamFns         g_steam;
 }
+
+// Используется fake_renderer.cpp для screenshot upload.
+const SteamFns& GetSteamFns() { return g_steam; }
 
 bool SteamOverlay_Init(uint32_t appid, HWND hwnd) {
 	if (g_initialized) return true;
@@ -32,19 +37,29 @@ bool SteamOverlay_Init(uint32_t appid, HWND hwnd) {
 	SetEnvironmentVariableA("SteamGameId",         appid_str);
 	SetEnvironmentVariableA("SteamOverlayGameId",  appid_str);
 
-	if (SteamAPI_RestartAppIfNecessary(appid)) {
+	if (!LoadSteamApi(g_steam)) {
+		std::cout << "[steam_overlay] steam_api.dll unavailable" << std::endl;
+		return false;
+	}
+
+	if (g_steam.RestartAppIfNecessary(appid)) {
 		std::cout << "[steam_overlay] Restart through Steam, please" << std::endl;
+		UnloadSteamApi(g_steam);
 		return false;
 	}
-	if (!SteamAPI_Init()) {
-		std::cout << "[steam_overlay] SteamAPI_Init failed" << std::endl;
+	char steam_err[1024] = {};
+	if (g_steam.InitFlat(steam_err) != 0) {
+		std::cout << "[steam_overlay] SteamAPI_InitFlat failed: " << steam_err << std::endl;
+		UnloadSteamApi(g_steam);
 		return false;
 	}
-	std::cout << "[steam_overlay] Steam initialized: "
-	          << SteamFriends()->GetPersonaName() << std::endl;
+	if (auto* fr = GetSteamFriends(g_steam)) {
+		std::cout << "[steam_overlay] Steam initialized: " << fr->GetPersonaName() << std::endl;
+	}
 
 	if (!ResolveRenderer(g_resolved)) {
-		SteamAPI_Shutdown();
+		g_steam.Shutdown();
+		UnloadSteamApi(g_steam);
 		return false;
 	}
 
@@ -123,11 +138,12 @@ void SteamOverlay_RenderFrame(uint32_t* pixels, int width, int height) {
 		g_screenshot_requested = false;
 	}
 
-	SteamAPI_RunCallbacks();
+	g_steam.RunCallbacks();
 }
 
 void SteamOverlay_Shutdown() {
 	if (!g_initialized) return;
-	SteamAPI_Shutdown();
+	g_steam.Shutdown();
+	UnloadSteamApi(g_steam);
 	g_initialized = false;
 }
