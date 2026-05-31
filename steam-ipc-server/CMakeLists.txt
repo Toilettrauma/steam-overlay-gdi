@@ -1,5 +1,15 @@
 ﻿
-add_executable (steam-ipc-server "steam-ipc-server.cpp" "steam-ipc-server.h")
+add_executable (steam-ipc-server
+    "steam-ipc-server.cpp"
+    "steam-ipc-server.h"
+    "dll_resolver.cpp"
+    "dll_resolver.h"
+    "fake_renderer.h"
+    "gdi_render.cpp"
+    "gdi_render.h"
+    "ipc_streams.cpp"
+    "ipc_streams.h"
+)
 
 add_executable (steam-ipc-server-paintreader "steam-ipc-server-paintreader.cpp")
 # Старый passive paint-reader подход — сохранён как отдельный target для

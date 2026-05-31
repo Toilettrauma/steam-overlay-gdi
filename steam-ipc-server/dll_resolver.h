@@ -1,0 +1,69 @@
+// Resolve адресов в GameOverlayRenderer.dll (32-bit, in our process).
+//
+// Якоря для текущей сборки DLL (2026-05-09) — см. RendererOffsets ниже.
+// При апдейте Steam'а offset'ы можно перепроверить через IDA по сигнатурам:
+//   - M_present_update    — единственный data_ref на "Forcing internal overlay
+//                            disable and requesting ui disable\n"
+//   - M_ProcessPaintStream — call'ится из M_present_update со вторым аргументом
+//                            dword_1013495C (g_SharedPaintStream)
+
+#pragma once
+
+#include <cstdint>
+#include <Windows.h>
+
+class GDIFakeRenderer;       // fwd-decl: dispatcher работает с этим типом
+struct CSharedMemStream;     // непрозрачный, передаём только указатель
+
+struct RendererOffsets {
+	uintptr_t M_ProcessPaintStream  = 0xA0330;
+	uintptr_t M_present_update      = 0xA1900;
+	uintptr_t g_IsOverlayEnabled    = 0x134974;
+	uintptr_t g_SharedPaintStream   = 0x13495C;
+	uintptr_t g_SharedInputStream   = 0x134958;
+	uintptr_t g_SharedScreenshotStream = 0x134D98;
+};
+
+extern RendererOffsets g_off;
+
+struct ResolvedRenderer {
+	HMODULE base = nullptr;
+
+	// dispatcher — 32-bit __thiscall (ecx=this, args на стеке). Имитируем
+	// через __fastcall с dummy edx — компилятор положит arg0 в ecx,
+	// arg1 (=0) в edx, arg2 на стек; dispatcher прочитает ecx как this и
+	// первый push со стека как paint_stream.
+	using PFN_Dispatcher = void(__fastcall*)(
+		GDIFakeRenderer* /*ecx=this*/, void* /*edx_dummy*/,
+		CSharedMemStream* /*stack arg0*/);
+	PFN_Dispatcher M_ProcessPaintStream = nullptr;
+
+	// M_present_update — `void __thiscall(this)`. Зовётся из всех Present-хуков
+	// (wglSwapBuffers, IDXGISwapChain::Present и т.д.). Внутри:
+	//   1. M_GetRunningTime → пишет в [this+0x38]
+	//   2. Регистрирует this в dword_1014928C (current renderer registry)
+	//   3. Вызывает M_ProcessPaintStream(this, g_SharedPaintStream)
+	//   4. 6-сек watchdog на secondary_stream → force-disable если не дышит
+	//   5. timeBeginPeriod/Sleep frame-pacing
+	using PFN_PresentUpdate = void(__fastcall*)(
+		GDIFakeRenderer* /*ecx=this*/, void* /*edx_dummy*/);
+	PFN_PresentUpdate M_present_update = nullptr;
+
+	CSharedMemStream** pp_g_SharedPaintStream = nullptr;
+	BYTE*              p_g_IsOverlayEnabled   = nullptr;
+};
+
+bool ResolveRenderer(ResolvedRenderer& r);
+
+// Патч g_IsOverlayEnabled в 1. В обычной D3D-игре это ставится Present-хуком
+// после первого успешного render-кадра. У GDI-host'а Present-хука нет —
+// ставим вручную через VirtualProtect.
+void PatchOverlayEnabled(BYTE* p);
+
+// Naked thunk для вызова M_present_update(this). Зачем не звать через
+// __fastcall(this, dummy_edx) напрямую: MSVC Debug RTCC #0 перепроверяет
+// ESP после возврата и кричит false-positive из-за __fastcall vs __thiscall
+// mismatch'а в типе указателя (хотя бинарно совместимо). Naked __cdecl-обёртка
+// выглядит для RTCC прозрачно.
+extern "C" uintptr_t g_addr_M_present_update;
+extern "C" void Call_M_present_update(GDIFakeRenderer* /*this*/);

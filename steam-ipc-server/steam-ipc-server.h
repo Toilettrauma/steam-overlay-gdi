@@ -1,8 +1,10 @@
-﻿// steam-ipc-server.h : включаемый файл для стандартных системных включаемых файлов
-// или включаемые файлы для конкретного проекта.
+// Общие forward-declarations и shared globals.
 
 #pragma once
 
-#include <iostream>
+#include <Windows.h>
 
-// TODO: установите здесь ссылки на дополнительные заголовки, требующиеся для программы.
+// Окно нашего «процесса игры». Используется в gdi_render (back-buffer),
+// fake_renderer (v11_ScreenSize), ipc_streams (PIDStream device_handle).
+// Определено в steam-ipc-server.cpp (main TU).
+extern HWND g_hwnd;
