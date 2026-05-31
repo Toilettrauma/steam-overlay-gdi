@@ -66,12 +66,14 @@ static void CreateGameWindow() {
 	ShowWindow(g_hwnd, SW_SHOW);
 	UpdateWindow(g_hwnd);
 
-	// Регистрация raw input devices (нужна для прохождения проверки в
-	// M_present_update перед показом overlay) — ВРЕМЕННО ОТКЛЮЧЕНА:
-	// с ней Steam идёт глубже в show-sequence, делает синхронные Win32
-	// вызовы к нашему окну, а main-thread сидит в M_present_update и не
-	// пампит сообщения → deadlock после vt13.
-	#if 0
+	// Регистрация raw input devices. Без этого Steam при попытке открыть
+	// overlay'й логирует «Failed getting currently registered raw input
+	// devices» и сразу force-disable'ит overlay через ~1 сек после Shift+Tab.
+	//
+	// Историческая проблема: раньше с этим был deadlock — Steam во время
+	// show-sequence делает синхронные Win32-вызовы к нашему окну (GetWindowRect
+	// и т.п.), а main thread сидит в M_present_update и не пампит сообщения.
+	// После починки offset'ов и slot 5 crash'а — пробуем снова.
 	RAWINPUTDEVICE rid[2] = {};
 	rid[0].usUsagePage = 0x01;
 	rid[0].usUsage     = 0x06;  // Keyboard
@@ -79,8 +81,9 @@ static void CreateGameWindow() {
 	rid[1].usUsagePage = 0x01;
 	rid[1].usUsage     = 0x02;  // Mouse
 	rid[1].hwndTarget  = g_hwnd;
-	RegisterRawInputDevices(rid, 2, sizeof(RAWINPUTDEVICE));
-	#endif
+	if (!RegisterRawInputDevices(rid, 2, sizeof(RAWINPUTDEVICE))) {
+		std::cout << "RegisterRawInputDevices failed: " << GetLastError() << std::endl;
+	}
 }
 
 int main() {
@@ -124,13 +127,23 @@ int main() {
 	// + frame-setup путь, который зовёт vtable[1]/[9]). Каждый opcode идёт
 	// напрямую во second switch — меньше потенциальных vtable-вызовов.
 	dev.flag_72 = 1;
-	// secondary_stream = paint_stream alias. M_present_update делает 6-сек
-	// timeout проверку на secondary->GetLocalPending() — если истечёт без
-	// pending байт, force-disable overlay. Решение в общем виде — создать
-	// свой CSharedMemStream через M_MakeCSharedMemStream и держать в нём
-	// байт 0x04 (EndFrame) перед каждым call. Пока — alias, force-disable
-	// принимаем как known issue.
-	dev.secondary_stream = *R.pp_g_SharedPaintStream;
+	// secondary_stream — свой CSharedMemStream создаваемый через DLL'евый
+	// M_MakeCSharedMemStream. M_present_update проверяет secondary->GetLocalPending()
+	// каждый кадр и, если истинно — обрабатывает stream через M_ProcessPaintStream.
+	// Если возвращает 0 ДА ЕЩЁ И `byte_10124504 && !byte_10124505` (т.е. overlay-show
+	// в процессе но renderer не ACK'ил) → force-disable. Чтобы это не сработало
+	// при Shift+Tab, мы пишем в stream 1 байт (0x04 = EndFrame) перед каждым
+	// present_update — dispatcher быстро его съест и выйдет без побочек.
+	//
+	// CSharedMemStream layout ~0x140 байт (см. M_MakeCSharedMemStream implementation).
+	static char secondary_stream_buf[0x200] = {};
+	Call_M_MakeCSharedMemStream(secondary_stream_buf,
+	                            "GameOverlayRender_OurSecondaryHeartbeat",
+	                            /*capacity*/ 0x400, /*ttl*/ 100,
+	                            /*a5*/ 0, /*a6*/ 0);
+	dev.secondary_stream = secondary_stream_buf;
+	std::cout << "secondary_stream created (own CSharedMemStream): "
+	          << (void*)dev.secondary_stream << std::endl;
 
 	std::cout << "device_context @ " << &dev
 	          << " vtable @ " << *reinterpret_cast<void**>(&dev) << std::endl;
@@ -155,6 +168,12 @@ int main() {
 
 		Tex_ClearBackBuffer(0xFF202020);
 		g_drew_this_frame = false;
+
+		// Heartbeat в secondary_stream — держим GetLocalPending() > 0 чтобы
+		// M_present_update не триггерил force-disable. 0x04 = EndFrame opcode,
+		// dispatcher просто его скушает без побочных эффектов.
+		const uint8_t heartbeat_byte = 0x04;
+		Call_M_write_data(dev.secondary_stream, &heartbeat_byte, 1);
 
 		Call_M_present_update(&dev);
 

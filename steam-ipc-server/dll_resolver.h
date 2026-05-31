@@ -18,6 +18,8 @@ struct CSharedMemStream;     // непрозрачный, передаём то�
 struct RendererOffsets {
 	uintptr_t M_ProcessPaintStream  = 0xA0330;
 	uintptr_t M_present_update      = 0xA1900;
+	uintptr_t M_MakeCSharedMemStream = 0xA5100;
+	uintptr_t M_write_data          = 0xA5C10;
 	uintptr_t g_IsOverlayEnabled    = 0x134974;
 	uintptr_t g_SharedPaintStream   = 0x13495C;
 	uintptr_t g_SharedInputStream   = 0x134958;
@@ -67,3 +69,19 @@ void PatchOverlayEnabled(BYTE* p);
 // выглядит для RTCC прозрачно.
 extern "C" uintptr_t g_addr_M_present_update;
 extern "C" void Call_M_present_update(GDIFakeRenderer* /*this*/);
+
+// CSharedMemStream API. M_MakeCSharedMemStream создаёт stream'у in-place
+// в нашем buffer'е (this layout = ~0x140 байт). M_write_data пишет в её ring.
+//
+// Сигнатуры (наш реверс):
+//   M_MakeCSharedMemStream(this, name, capacity, ttl, a5, a6)
+//   M_write_data(this, data, size)
+// Оба __thiscall.
+extern "C" uintptr_t g_addr_M_MakeCSharedMemStream;
+extern "C" uintptr_t g_addr_M_write_data;
+
+// Naked thunks для обхода MSVC RTCC #0 (см. Call_M_present_update коммент).
+extern "C" void  Call_M_MakeCSharedMemStream(void* stream_buf, const char* name,
+                                             uint32_t capacity, int ttl,
+                                             uint32_t a5, int a6);
+extern "C" void  Call_M_write_data(void* stream_buf, const void* data, uint32_t size);
