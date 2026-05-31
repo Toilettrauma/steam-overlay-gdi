@@ -30,6 +30,12 @@ void Tex_PresentToWindow();
 // Сохранить текущее содержимое back-buffer'а в BMP. Используется как
 // screenshot capture path (вызывается из vtable slot 14 при F12).
 void Tex_SaveBackBufferToBMP(const char* filename);
+
+// Пересоздать back-buffer под новый размер client area. Вызывается из
+// WM_SIZE WndProc'а. Без этого resize окна оставит DIB в старом размере —
+// Steam рендерит в свою область (0..oldW, 0..oldH), BitBlt в окно копирует
+// тот же кусок → overlay прижат к левому-верхнему углу при увеличении.
+void Tex_OnWindowResize();
 void Tex_DrawRect(uint32_t textureID,
                   int dx, int dy, int dw, int dh,
                   float u0, float v0, float u1, float v1,

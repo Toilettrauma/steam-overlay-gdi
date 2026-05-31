@@ -257,24 +257,29 @@ extern "C" void __fastcall Handler_ScreenshotComplete(
 	printf("  [vt13 ScreenshotComplete]\n");
 }
 
+// Запрос на скриншот — main loop вычитывает после Present (back-buffer
+// тогда содержит готовый кадр, а не свеже-cleared'нутый gray).
+bool g_screenshot_requested = false;
+
 // Slot 14: CaptureScreenshot. 2 args (a2=char, a3=int). Вызывается из
-// M_present_update когда g_ScreenshotPending (byte_1014928B) был выставлен в 1
-// paint_stream opcode 13 (= "F12 нажат"). GL renderer читает framebuffer через
-// glReadPixels → PBO; у нас готовый back-buffer в RAM.
-//
-// Делаем два действия:
-//   1. Локальная копия как BMP в working dir (debug удобство, можно глазами
-//      посмотреть).
-//   2. Steamworks ISteamScreenshots::WriteScreenshot — передаёт raw RGB24
-//      пиксели Steam'у, он сам сохраняет в библиотеку и показывает в
-//      Steam → View → Screenshots.
+// M_present_update когда g_ScreenshotPending был выставлен paint_stream
+// opcode 13 (= "F12 нажат"). Slot 14 dispatches'я ВПЕРЕДИ paint commands
+// этого кадра, поэтому при немедленной capture'е back-buffer ещё пуст
+// (cleared dark gray). Откладываем — main loop сделает реальный capture
+// уже после Present (back-buffer = готовый кадр).
 extern "C" void __fastcall Handler_CaptureScreenshot(
 	GDIFakeRenderer* /*ecx*/, void* /*edx*/, char /*to_overlay_ui*/, int /*id*/)
 {
+	g_screenshot_requested = true;
+}
+
+// Вызывается из main loop после Tex_PresentToWindow если g_screenshot_requested.
+// Здесь back-buffer содержит свежее-rendered'нутый кадр.
+void TakeScreenshotNow() {
 	extern HDC g_back_dc;
 	extern int g_back_w, g_back_h;
 
-	// 1. Локальный BMP — debug.
+	// 1. Локальный BMP — debug удобство.
 	char filename[64];
 	SYSTEMTIME st;
 	GetLocalTime(&st);
@@ -284,7 +289,6 @@ extern "C" void __fastcall Handler_CaptureScreenshot(
 	Tex_SaveBackBufferToBMP(filename);
 
 	// 2. Steam library upload — нужен RGB24 (3 bytes/px), у нас BGRA32 (4 bytes/px).
-	// Качаем пиксели back-buffer'а через GetDIBits + конвертим.
 	if (g_back_w <= 0 || g_back_h <= 0 || !g_back_dc) return;
 
 	const int W = g_back_w, H = g_back_h;

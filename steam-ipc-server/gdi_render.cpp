@@ -122,6 +122,19 @@ void Tex_Delete(uint32_t id) {
 	g_textures.erase(it);
 }
 
+void Tex_OnWindowResize() {
+	// Pure tear-down: следующий Tex_ClearBackBuffer вызовет Tex_EnsureBackBuffer,
+	// который пересоздаст DIB под текущий GetClientRect. Steam узнает новый
+	// размер через v11_ScreenSize / v26_GetOutputBounds (они тоже динамические).
+	if (g_back_hbm) DeleteObject(g_back_hbm);
+	if (g_back_dc)  DeleteDC(g_back_dc);
+	g_back_hbm    = nullptr;
+	g_back_dc     = nullptr;
+	g_back_pixels = nullptr;
+	g_back_w      = 0;
+	g_back_h      = 0;
+}
+
 static void Tex_EnsureBackBuffer() {
 	if (g_back_dc) return;
 	if (!g_hwnd)   return;

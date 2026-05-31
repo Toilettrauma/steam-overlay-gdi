@@ -31,6 +31,11 @@ static LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM w, LPARAM l) {
 	switch (msg) {
 	case WM_DESTROY: PostQuitMessage(0); return 0;
 	case WM_ERASEBKGND: return 1; // мы сами рисуем фон, не давать GDI клирить
+	case WM_SIZE:
+		// Уничтожаем back-buffer DIB — следующий main loop iteration пересоздаст
+		// его в новом размере (через Tex_EnsureBackBuffer ← Tex_ClearBackBuffer).
+		Tex_OnWindowResize();
+		return 0;
 	case WM_PAINT: {
 		PAINTSTRUCT ps;
 		HDC hdc = BeginPaint(hWnd, &ps);
@@ -186,6 +191,14 @@ int main() {
 		// обновляется не каждый наш тик).
 		if (g_drew_this_frame)
 			Tex_PresentToWindow();
+
+		// Screenshot capture отложен сюда (после Present) — back-buffer
+		// сейчас содержит готовый кадр. Slot 14 в M_present_update просто
+		// взводит флаг g_screenshot_requested, реальный capture здесь.
+		if (g_screenshot_requested) {
+			TakeScreenshotNow();
+			g_screenshot_requested = false;
+		}
 
 		Sleep(16); // ~60 fps
 		SteamAPI_RunCallbacks();

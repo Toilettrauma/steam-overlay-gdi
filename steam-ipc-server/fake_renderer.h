@@ -117,3 +117,8 @@ static_assert(offsetof(GDIFakeRenderer, frametime) == 0xAC, "");
 // Инициализация: построить vtable storage и привязать его к dev->vtable.
 // Резолвит thunk'и (nullsub_1, nullsub_2) из загруженной DLL.
 void InitGDIFakeRenderer(GDIFakeRenderer* dev, const VtableLayout& layout, HMODULE dll);
+
+// Screenshot capture (slot 14). Setting deferred until after Present so the
+// back-buffer actually contains the rendered frame, not the gray clear.
+extern bool g_screenshot_requested;
+void TakeScreenshotNow();
