@@ -11,7 +11,6 @@
 add_library(steam_overlay STATIC
     "SteamOverlay.hpp"
     "SteamOverlay.cpp"
-    "SteamIpcServer.hpp"
 
     "DllResolver.cpp"
     "DllResolver.hpp"
@@ -23,6 +22,8 @@ add_library(steam_overlay STATIC
     "IpcStreams.hpp"
     "SteamLoader.cpp"
     "SteamLoader.hpp"
+    "Logger.cpp"
+    "Logger.hpp"
 )
 set_property(TARGET steam_overlay PROPERTY CXX_STANDARD 20)
 target_include_directories(steam_overlay PUBLIC "${CMAKE_CURRENT_LIST_DIR}")
@@ -32,11 +33,6 @@ target_include_directories(steam_overlay PUBLIC "${CMAKE_CURRENT_LIST_DIR}")
 add_executable(steam-ipc-server "steam-ipc-server.cpp")
 set_property(TARGET steam-ipc-server PROPERTY CXX_STANDARD 20)
 target_link_libraries(steam-ipc-server PRIVATE steam_overlay)
-
-# Старый passive paint-reader — оставлен как отдельный target для справки.
-add_executable(steam-ipc-server-paintreader "steam-ipc-server-paintreader.cpp")
-set_property(TARGET steam-ipc-server-paintreader PROPERTY CXX_STANDARD 20)
-target_link_libraries(steam-ipc-server-paintreader PRIVATE ${STEAMWORKS_LIBRARY})
 
 # Копируем steam_api.dll рядом с собранным демо-exe чтобы оно стартовало.
 add_custom_command(TARGET steam-ipc-server POST_BUILD

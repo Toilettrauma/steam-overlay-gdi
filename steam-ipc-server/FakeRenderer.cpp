@@ -1,7 +1,7 @@
 #include "FakeRenderer.hpp"
 
 #include "GdiRender.hpp"
-#include "SteamIpcServer.hpp"  // g_hwnd
+#include "Logger.hpp"
 #include "SteamLoader.hpp"
 
 #include "Steam/steam_api.h"  // ISteamScreenshots::WriteScreenshot
@@ -9,11 +9,19 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <unordered_map>
+
+using rm_modloader::Logger;
 
 // Defined in SteamOverlay.cpp — даёт нам runtime-загруженный SteamFns
 // (через него SteamScreenshots()-аналог).
 extern const SteamFns& GetSteamFns();
+
+// HWND host'а — хранится здесь, выставляется InitGDIFakeRenderer'ом.
+// Используется Handler_GetHWND / Handler_GetOutputBounds / Handler_ScreenSize
+// чтобы overlay правильно мапил cursor и считал screen-абс координаты.
+static HWND s_hwnd = nullptr;
 
 // ---------------------------------------------------------------
 // Версионный layout. Build 2026-05-09 — see project_renderer_vtables.md
@@ -211,7 +219,7 @@ extern "C" void __fastcall Handler_ScreenSize(
 	int32_t* width, int32_t* height)
 {
 	RECT clientRect;
-	GetClientRect(g_hwnd, &clientRect);
+	GetClientRect(s_hwnd, &clientRect);
 	*width = clientRect.right - clientRect.left;
 	*height = clientRect.bottom - clientRect.top;
 }
@@ -260,7 +268,7 @@ void TakeScreenshotNow() {
 	         "screenshot_%04d%02d%02d_%02d%02d%02d.bmp",
 	         st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
 	Tex_SaveToBMP(filename, g_back_pixels, W, H);
-	printf("  [screenshot] saved: %s\n", filename);
+	Logger::info(std::format("  [screenshot] saved: {}\n", filename));
 
 	// 2. Steam library upload — нужен RGB24 (3 bytes/px), у нас BGRA32.
 	auto* rgb = (uint8_t*)malloc(rgb_bytes);
@@ -276,9 +284,9 @@ void TakeScreenshotNow() {
 	auto* ss = GetSteamScreenshots(GetSteamFns());
 	if (ss) {
 		ScreenshotHandle h = ss->WriteScreenshot(rgb, (uint32)rgb_bytes, W, H);
-		printf("  [screenshot] uploaded to Steam library, handle=%u\n", h);
+		Logger::info(std::format("  [screenshot] uploaded to Steam library, handle={}\n", h));
 	} else {
-		printf("  [screenshot] SteamScreenshots() unavailable\n");
+		Logger::warning("  [screenshot] SteamScreenshots() unavailable\n");
 	}
 
 	free(rgb);
@@ -290,7 +298,7 @@ void TakeScreenshotNow() {
 // падает на глобальную DLL'евую переменную = 0 → координаты курсора
 // мапятся неправильно (overlay думает что cursor right-below реального).
 extern "C" HWND __fastcall Handler_GetHWND(GDIFakeRenderer* /*ecx*/, void* /*edx*/) {
-	return g_hwnd;
+	return s_hwnd;
 }
 
 // Slot 26: GetOutputBounds. 4 outparam pointers (x, y, w, h).
@@ -304,9 +312,9 @@ extern "C" void __fastcall Handler_GetOutputBounds(
 	int32_t* x, int32_t* y, int32_t* width, int32_t* height)
 {
 	POINT origin = {0, 0};
-	ClientToScreen(g_hwnd, &origin);  // screen-абс coords client (0,0)
+	ClientToScreen(s_hwnd, &origin);  // screen-абс coords client (0,0)
 	RECT clientRect;
-	GetClientRect(g_hwnd, &clientRect);
+	GetClientRect(s_hwnd, &clientRect);
 	*x = origin.x;
 	*y = origin.y;
 	*width = clientRect.right - clientRect.left;
@@ -331,7 +339,8 @@ extern "C" void __stdcall Thunk_Ret4(int) {}  // → ret 4
 // ---------------------------------------------------------------
 // InitFakeRenderer: собираем vtable + инициализируем структуру.
 // ---------------------------------------------------------------
-void InitGDIFakeRenderer(GDIFakeRenderer* dev, const VtableLayout& layout) {
+void InitGDIFakeRenderer(GDIFakeRenderer* dev, const VtableLayout& layout, HWND hwnd) {
+	s_hwnd = hwnd;
 	void* thunk_ret0 = (void*)&Thunk_Ret0;
 	void* thunk_ret4 = (void*)&Thunk_Ret4;
 

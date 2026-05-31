@@ -12,7 +12,6 @@
 //   3. SteamOverlay_Shutdown() в конце.
 
 #include "SteamOverlay.hpp"
-#include "SteamIpcServer.hpp"  // extern HWND g_hwnd
 
 #define WIN32_MEAN_AND_LEAN
 #include <Windows.h>

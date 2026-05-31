@@ -1,16 +1,19 @@
 #include "IpcStreams.hpp"
 
+#include "Logger.hpp"
+
 #include <cstdint>
 #include <cstring>
 #include <format>
-#include <iostream>
 #include <string>
+
+using rm_modloader::Logger;
 
 bool SendOverlayActivate(uint32_t op_open_or_close) {
 	std::string base = std::format("GameOverlay_InputEventStream_{}", GetCurrentProcessId());
 	HANDLE hMap = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, (base + "_mem-IPCWrapper").c_str());
 	if (!hMap) {
-		std::cout << "InputStream mapping not found (err=" << GetLastError() << ")" << std::endl;
+		Logger::error(std::format("InputStream mapping not found (err={})\n", GetLastError()));
 		return false;
 	}
 	BYTE* mem = (BYTE*)MapViewOfFile(hMap, FILE_MAP_ALL_ACCESS, 0, 0, 0);
@@ -28,6 +31,6 @@ bool SendOverlayActivate(uint32_t op_open_or_close) {
 	UnmapViewOfFile(mem);
 	CloseHandle(hMap);
 
-	std::cout << "InputStream opcode=" << op_open_or_close << " sent" << std::endl;
+	Logger::info(std::format("InputStream opcode={} sent\n", op_open_or_close));
 	return true;
 }

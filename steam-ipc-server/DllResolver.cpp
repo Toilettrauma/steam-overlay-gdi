@@ -1,7 +1,11 @@
 #include "DllResolver.hpp"
 
-#include <iostream>
+#include "Logger.hpp"
+
 #include <cstring>
+#include <format>
+
+using rm_modloader::Logger;
 
 RendererOffsets g_off;
 
@@ -184,7 +188,7 @@ bool ResolveOffsetsViaSig(HMODULE dll, RendererOffsets& off) {
 	auto* base = reinterpret_cast<const uint8_t*>(dll);
 	Range text, rdata;
 	if (!GetSection(dll, ".text",  text) || !GetSection(dll, ".rdata", rdata)) {
-		std::cout << "[sig] failed to find .text/.rdata sections\n";
+		Logger::error("[sig] failed to find .text/.rdata sections\n");
 		return false;
 	}
 
@@ -193,7 +197,7 @@ bool ResolveOffsetsViaSig(HMODULE dll, RendererOffsets& off) {
 	auto* iox = reinterpret_cast<const uint8_t*>(
 		GetProcAddress(dll, "IsOverlayEnabled"));
 	if (!iox || iox[0] != 0xA0) {
-		std::cout << "[sig] IsOverlayEnabled export not found / not the expected shape\n";
+		Logger::error("[sig] IsOverlayEnabled export not found / not the expected shape\n");
 		return false;
 	}
 	uint32_t overlay_byte = ReadU32(iox + 1);
@@ -202,11 +206,11 @@ bool ResolveOffsetsViaSig(HMODULE dll, RendererOffsets& off) {
 	// --- M_present_update via "Forcing internal overlay disable..." string.
 	const char* kForcingStr = "Forcing internal overlay disable and requesting ui disable\n";
 	auto* forcing = FindString(rdata, kForcingStr);
-	if (!forcing) { std::cout << "[sig] 'Forcing internal...' string not found\n"; return false; }
+	if (!forcing) { Logger::error("[sig] 'Forcing internal...' string not found\n"); return false; }
 	auto* push_forcing = FindPushImm32(text, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(forcing)));
-	if (!push_forcing) { std::cout << "[sig] push <Forcing> not found in .text\n"; return false; }
+	if (!push_forcing) { Logger::error("[sig] push <Forcing> not found in .text\n"); return false; }
 	auto* M_present_update = WalkBackToProlog(push_forcing);
-	if (!M_present_update) { std::cout << "[sig] M_present_update prolog walkback failed\n"; return false; }
+	if (!M_present_update) { Logger::error("[sig] M_present_update prolog walkback failed\n"); return false; }
 	off.M_present_update = ToRVA(base, M_present_update);
 
 	// --- g_SharedPaintStream + M_ProcessPaintStream via паттерн в M_present_update:
@@ -222,7 +226,7 @@ bool ResolveOffsetsViaSig(HMODULE dll, RendererOffsets& off) {
 	// bool-результат, даже если regalloc для this изменился.
 	const uint8_t* paint_anchor = Scan(text,
 		"A1 ?? ?? ?? ?? 85 C0 74 ?? 50 ?? ?? E8 ?? ?? ?? ?? 84 C0 74");
-	if (!paint_anchor) { std::cout << "[sig] paint anchor not found\n"; return false; }
+	if (!paint_anchor) { Logger::error("[sig] paint anchor not found\n"); return false; }
 	uint32_t paint_global_abs = ReadU32(paint_anchor + 1);
 	off.g_SharedPaintStream = paint_global_abs - reinterpret_cast<uintptr_t>(base);
 	auto* M_ProcessPaintStream = ResolveCall(paint_anchor + 12);
@@ -235,7 +239,7 @@ bool ResolveOffsetsViaSig(HMODULE dll, RendererOffsets& off) {
 	//   3D 00 01 00 00         cmp eax, 0x100
 	const uint8_t* input_anchor = Scan(text,
 		"8B 0D ?? ?? ?? ?? 8B 01 FF 50 08 3D 00 01 00 00");
-	if (!input_anchor) { std::cout << "[sig] input anchor not found\n"; return false; }
+	if (!input_anchor) { Logger::error("[sig] input anchor not found\n"); return false; }
 	uint32_t input_global_abs = ReadU32(input_anchor + 2);
 	off.g_SharedInputStream = input_global_abs - reinterpret_cast<uintptr_t>(base);
 
@@ -243,29 +247,26 @@ bool ResolveOffsetsViaSig(HMODULE dll, RendererOffsets& off) {
 	//   68 <PaintCmdStream> 6A FF A3 <screenshot_global>
 	// (после Make screenshot пушится имя СЛЕДУЮЩЕГО stream'а перед store'ом).
 	auto* paintcmd_str = FindString(rdata, "GameOverlayRender_PaintCmdStream_%d");
-	if (!paintcmd_str) { std::cout << "[sig] PaintCmdStream string not found\n"; return false; }
-	char ss_sig[64];
-	std::snprintf(ss_sig, sizeof(ss_sig),
-		"68 %02X %02X %02X %02X 6A FF A3 ?? ?? ?? ??",
-		(unsigned)((reinterpret_cast<uintptr_t>(paintcmd_str)      ) & 0xFF),
-		(unsigned)((reinterpret_cast<uintptr_t>(paintcmd_str) >>  8) & 0xFF),
-		(unsigned)((reinterpret_cast<uintptr_t>(paintcmd_str) >> 16) & 0xFF),
-		(unsigned)((reinterpret_cast<uintptr_t>(paintcmd_str) >> 24) & 0xFF));
-	auto* ss_anchor = Scan(text, ss_sig);
-	if (!ss_anchor) { std::cout << "[sig] screenshot anchor not found\n"; return false; }
+	if (!paintcmd_str) { Logger::error("[sig] PaintCmdStream string not found\n"); return false; }
+	uintptr_t ps = reinterpret_cast<uintptr_t>(paintcmd_str);
+	std::string ss_sig = std::format(
+		"68 {:02X} {:02X} {:02X} {:02X} 6A FF A3 ?? ?? ?? ??",
+		ps & 0xFF, (ps >> 8) & 0xFF, (ps >> 16) & 0xFF, (ps >> 24) & 0xFF);
+	auto* ss_anchor = Scan(text, ss_sig.c_str());
+	if (!ss_anchor) { Logger::error("[sig] screenshot anchor not found\n"); return false; }
 	uint32_t screenshot_global_abs = ReadU32(ss_anchor + 8);
 	off.g_SharedScreenshotStream = screenshot_global_abs - reinterpret_cast<uintptr_t>(base);
 
 	// --- M_MakeCSharedMemStream via "GameOverlayRender_PIDStream" + forward `E8`.
 	auto* pid_str = FindString(rdata, "GameOverlayRender_PIDStream");
-	if (!pid_str) { std::cout << "[sig] PIDStream string not found\n"; return false; }
+	if (!pid_str) { Logger::error("[sig] PIDStream string not found\n"); return false; }
 	auto* push_pid = FindPushImm32(text, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(pid_str)));
-	if (!push_pid) { std::cout << "[sig] push <PIDStream> not found\n"; return false; }
+	if (!push_pid) { Logger::error("[sig] push <PIDStream> not found\n"); return false; }
 	const uint8_t* call_make = nullptr;
 	for (size_t i = 5; i < 0x60; ++i) {
 		if (push_pid[i] == 0xE8) { call_make = push_pid + i; break; }
 	}
-	if (!call_make) { std::cout << "[sig] forward E8 after PIDStream push not found\n"; return false; }
+	if (!call_make) { Logger::error("[sig] forward E8 after PIDStream push not found\n"); return false; }
 	off.M_MakeCSharedMemStream = ToRVA(base, ResolveCall(call_make));
 
 	// --- M_write_data via уникальный prefix лог-строки.
@@ -274,11 +275,11 @@ bool ResolveOffsetsViaSig(HMODULE dll, RendererOffsets& off) {
 	// Есть две похожие; M_write_data использует ту что про "Need to write through".
 	auto* lockstr = FindString(rdata,
 		"CSharedMemStream has memory already locked for put. Need");
-	if (!lockstr) { std::cout << "[sig] 'CSharedMemStream...Need' string not found\n"; return false; }
+	if (!lockstr) { Logger::error("[sig] 'CSharedMemStream...Need' string not found\n"); return false; }
 	auto* push_lock = FindPushImm32(text, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(lockstr)));
-	if (!push_lock) { std::cout << "[sig] push <lockstr> not found\n"; return false; }
+	if (!push_lock) { Logger::error("[sig] push <lockstr> not found\n"); return false; }
 	auto* M_write_data = WalkBackToProlog(push_lock);
-	if (!M_write_data) { std::cout << "[sig] M_write_data prolog walkback failed\n"; return false; }
+	if (!M_write_data) { Logger::error("[sig] M_write_data prolog walkback failed\n"); return false; }
 	off.M_write_data = ToRVA(base, M_write_data);
 
 	return true;
@@ -289,11 +290,12 @@ bool ResolveOffsetsViaSig(HMODULE dll, RendererOffsets& off) {
 bool ResolveRenderer(ResolvedRenderer& r) {
 	r.base = GetModuleHandleA("GameOverlayRenderer.dll");
 	if (!r.base) {
-		std::cout << "GameOverlayRenderer.dll not loaded — was SteamAPI_Init successful?" << std::endl;
+		Logger::error("GameOverlayRenderer.dll not loaded — was SteamAPI_Init successful?\n");
 		return false;
 	}
 	if (!ResolveOffsetsViaSig(r.base, g_off)) {
-		std::cout << "[steam_overlay] sig-based offset resolution failed — Steam updated DLL beyond known anchors?" << std::endl;
+		Logger::error("[steam_overlay] sig-based offset resolution failed — "
+		              "Steam updated DLL beyond known anchors?\n");
 		return false;
 	}
 
@@ -306,17 +308,22 @@ bool ResolveRenderer(ResolvedRenderer& r) {
 	r.pp_g_SharedPaintStream = reinterpret_cast<CSharedMemStream**>(base + g_off.g_SharedPaintStream);
 	r.p_g_IsOverlayEnabled   = base + g_off.g_IsOverlayEnabled;
 
-	std::cout << "GameOverlayRenderer.dll @ " << r.base << std::endl;
-	std::cout << "  M_ProcessPaintStream    RVA 0x" << std::hex << g_off.M_ProcessPaintStream << std::dec << std::endl;
-	std::cout << "  M_present_update        RVA 0x" << std::hex << g_off.M_present_update     << std::dec << std::endl;
-	std::cout << "  M_MakeCSharedMemStream  RVA 0x" << std::hex << g_off.M_MakeCSharedMemStream << std::dec << std::endl;
-	std::cout << "  M_write_data            RVA 0x" << std::hex << g_off.M_write_data         << std::dec << std::endl;
-	std::cout << "  g_IsOverlayEnabled      RVA 0x" << std::hex << g_off.g_IsOverlayEnabled
-	          << "  = " << std::dec << (int)*r.p_g_IsOverlayEnabled << std::endl;
-	std::cout << "  g_SharedPaintStream     RVA 0x" << std::hex << g_off.g_SharedPaintStream << std::dec
-	          << "  *= " << *r.pp_g_SharedPaintStream << std::endl;
-	std::cout << "  g_SharedInputStream     RVA 0x" << std::hex << g_off.g_SharedInputStream << std::dec << std::endl;
-	std::cout << "  g_SharedScreenshotStream RVA 0x" << std::hex << g_off.g_SharedScreenshotStream << std::dec << std::endl;
+	Logger::info(std::format(
+		"GameOverlayRenderer.dll @ {}\n"
+		"  M_ProcessPaintStream    RVA 0x{:X}\n"
+		"  M_present_update        RVA 0x{:X}\n"
+		"  M_MakeCSharedMemStream  RVA 0x{:X}\n"
+		"  M_write_data            RVA 0x{:X}\n"
+		"  g_IsOverlayEnabled      RVA 0x{:X}  = {}\n"
+		"  g_SharedPaintStream     RVA 0x{:X}  *= {}\n"
+		"  g_SharedInputStream     RVA 0x{:X}\n"
+		"  g_SharedScreenshotStream RVA 0x{:X}\n",
+		(void*)r.base,
+		g_off.M_ProcessPaintStream, g_off.M_present_update,
+		g_off.M_MakeCSharedMemStream, g_off.M_write_data,
+		g_off.g_IsOverlayEnabled, (int)*r.p_g_IsOverlayEnabled,
+		g_off.g_SharedPaintStream, (void*)*r.pp_g_SharedPaintStream,
+		g_off.g_SharedInputStream, g_off.g_SharedScreenshotStream));
 	return true;
 }
 
@@ -326,6 +333,6 @@ void PatchOverlayEnabled(BYTE* p) {
 		BYTE before = *p;
 		*p = 1;
 		VirtualProtect(p, 1, old, &old);
-		std::cout << "Patched g_IsOverlayEnabled: " << (int)before << " -> 1" << std::endl;
+		Logger::info(std::format("Patched g_IsOverlayEnabled: {} -> 1\n", (int)before));
 	}
 }

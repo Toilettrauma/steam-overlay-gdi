@@ -6,14 +6,14 @@
 #include "FakeRenderer.hpp"
 #include "GdiRender.hpp"
 #include "IpcStreams.hpp"
-#include "SteamIpcServer.hpp"  // extern HWND g_hwnd
+#include "Logger.hpp"
 #include "SteamLoader.hpp"
 
 #include <cstdint>
 #include <cstring>
-#include <iostream>
+#include <format>
 
-HWND g_hwnd = nullptr;
+using rm_modloader::Logger;
 
 namespace {
 	GDIFakeRenderer  g_dev;
@@ -30,6 +30,10 @@ bool SteamOverlay_Init(HWND hwnd, uint32_t appid) {
 	if (g_initialized) return true;
 	if (!hwnd) return false;
 
+	// Если host уже сделал Logger::init — init вернёт -1 и наш вызов
+	// будет no-op'ом, host'ovsky сетап сохранится. Иначе пишем в stdout.
+	Logger::init(std::nullopt);
+
 	if (appid != 0) {
 		// AppId env-vars — некоторые компоненты Steam'а смотрят туда.
 		char appid_str[16];
@@ -40,23 +44,23 @@ bool SteamOverlay_Init(HWND hwnd, uint32_t appid) {
 	}
 
 	if (!LoadSteamApi(g_steam)) {
-		std::cout << "[steam_overlay] steam_api.dll unavailable" << std::endl;
+		Logger::warning("[steam_overlay] steam_api.dll unavailable\n");
 		return false;
 	}
 
 	if (appid != 0 && g_steam.RestartAppIfNecessary(appid)) {
-		std::cout << "[steam_overlay] Restart through Steam, please" << std::endl;
+		Logger::info("[steam_overlay] Restart through Steam, please\n");
 		UnloadSteamApi(g_steam);
 		return false;
 	}
 	char steam_err[1024] = {};
-	if (g_steam.InitFlat(steam_err) != 0) {
-		std::cout << "[steam_overlay] SteamAPI_InitFlat failed: " << steam_err << std::endl;
+	if (!CallSteamApiInit(g_steam, steam_err)) {
+		Logger::error(std::format("[steam_overlay] SteamAPI init failed: {}\n", steam_err));
 		UnloadSteamApi(g_steam);
 		return false;
 	}
 	if (auto* fr = GetSteamFriends(g_steam)) {
-		std::cout << "[steam_overlay] Steam initialized: " << fr->GetPersonaName() << std::endl;
+		Logger::info(std::format("[steam_overlay] Steam initialized: {}\n", fr->GetPersonaName()));
 	}
 
 	if (!ResolveRenderer(g_resolved)) {
@@ -64,8 +68,6 @@ bool SteamOverlay_Init(HWND hwnd, uint32_t appid) {
 		UnloadSteamApi(g_steam);
 		return false;
 	}
-
-	g_hwnd = hwnd;
 
 	// Raw input на наше окно — без этого M_present_update force-disable'ит
 	// overlay при попытке открыть (Failed getting currently registered
@@ -78,12 +80,12 @@ bool SteamOverlay_Init(HWND hwnd, uint32_t appid) {
 	rid[1].usUsage     = 0x02;  // Mouse
 	rid[1].hwndTarget  = hwnd;
 	if (!RegisterRawInputDevices(rid, 2, sizeof(RAWINPUTDEVICE))) {
-		std::cout << "[steam_overlay] RegisterRawInputDevices failed: "
-		          << GetLastError() << std::endl;
+		Logger::warning(std::format("[steam_overlay] RegisterRawInputDevices failed: {}\n",
+		                            GetLastError()));
 	}
 
 	// Fake renderer setup — vtable + struct fields.
-	InitGDIFakeRenderer(&g_dev, kLayout_2026_05);
+	InitGDIFakeRenderer(&g_dev, kLayout_2026_05, hwnd);
 	// flag_72=1 — заставляет dispatcher пропустить first-switch (frame-setup),
 	// каждый opcode идёт сразу во второй switch.
 	g_dev.flag_72 = 1;
@@ -98,8 +100,8 @@ bool SteamOverlay_Init(HWND hwnd, uint32_t appid) {
 	                            /*a5*/ 0, /*a6*/ 0);
 	g_dev.secondary_stream = g_secondary_stream_buf;
 
-	std::cout << "[steam_overlay] ready. device=" << &g_dev
-	          << " secondary_stream=" << (void*)g_dev.secondary_stream << std::endl;
+	Logger::info(std::format("[steam_overlay] ready. device={} secondary_stream={}\n",
+	                         (void*)&g_dev, (void*)g_dev.secondary_stream));
 
 	g_initialized = true;
 	return true;
