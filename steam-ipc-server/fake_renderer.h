@@ -45,6 +45,7 @@ struct VtableLayout {
 	int slot_ScreenSize;         // 11 (arity 2 outparams)
 	int slot_DeleteTexture;      // 12 (arity 1)
 	int slot_ScreenshotComplete; // 13 (arity 0)
+	int slot_CaptureScreenshot;  // 14 (arity 2, takes screen capture)
 	int slot_GetHWND;            // 20 (arity 0, returns HWND of host window)
 	int slot_RetFour;            // 23 — слот для ret-4 thunk'а
 	int slot_GetOutputBounds;    // 26 (arity 4 outparams)

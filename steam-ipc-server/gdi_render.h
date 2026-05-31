@@ -26,6 +26,10 @@ void Tex_Delete(uint32_t id);
 
 void Tex_ClearBackBuffer(uint32_t argb);
 void Tex_PresentToWindow();
+
+// Сохранить текущее содержимое back-buffer'а в BMP. Используется как
+// screenshot capture path (вызывается из vtable slot 14 при F12).
+void Tex_SaveBackBufferToBMP(const char* filename);
 void Tex_DrawRect(uint32_t textureID,
                   int dx, int dy, int dw, int dh,
                   float u0, float v0, float u1, float v1,

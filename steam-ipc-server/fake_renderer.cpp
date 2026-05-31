@@ -3,7 +3,10 @@
 #include "gdi_render.h"
 #include "steam-ipc-server.h"  // g_hwnd
 
+#include "Steam/steam_api.h"   // ISteamScreenshots::WriteScreenshot
+
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <unordered_map>
 
@@ -24,6 +27,7 @@ const VtableLayout kLayout_2026_05 = {
 	.slot_ScreenSize          = 11,
 	.slot_DeleteTexture       = 12,
 	.slot_ScreenshotComplete  = 13,
+	.slot_CaptureScreenshot   = 14,
 	.slot_GetHWND             = 20,
 	.slot_RetFour             = 23,
 	.slot_GetOutputBounds     = 26,
@@ -253,6 +257,73 @@ extern "C" void __fastcall Handler_ScreenshotComplete(
 	printf("  [vt13 ScreenshotComplete]\n");
 }
 
+// Slot 14: CaptureScreenshot. 2 args (a2=char, a3=int). Вызывается из
+// M_present_update когда g_ScreenshotPending (byte_1014928B) был выставлен в 1
+// paint_stream opcode 13 (= "F12 нажат"). GL renderer читает framebuffer через
+// glReadPixels → PBO; у нас готовый back-buffer в RAM.
+//
+// Делаем два действия:
+//   1. Локальная копия как BMP в working dir (debug удобство, можно глазами
+//      посмотреть).
+//   2. Steamworks ISteamScreenshots::WriteScreenshot — передаёт raw RGB24
+//      пиксели Steam'у, он сам сохраняет в библиотеку и показывает в
+//      Steam → View → Screenshots.
+extern "C" void __fastcall Handler_CaptureScreenshot(
+	GDIFakeRenderer* /*ecx*/, void* /*edx*/, char /*to_overlay_ui*/, int /*id*/)
+{
+	extern HDC g_back_dc;
+	extern int g_back_w, g_back_h;
+
+	// 1. Локальный BMP — debug.
+	char filename[64];
+	SYSTEMTIME st;
+	GetLocalTime(&st);
+	snprintf(filename, sizeof(filename),
+	         "screenshot_%04d%02d%02d_%02d%02d%02d.bmp",
+	         st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+	Tex_SaveBackBufferToBMP(filename);
+
+	// 2. Steam library upload — нужен RGB24 (3 bytes/px), у нас BGRA32 (4 bytes/px).
+	// Качаем пиксели back-buffer'а через GetDIBits + конвертим.
+	if (g_back_w <= 0 || g_back_h <= 0 || !g_back_dc) return;
+
+	const int W = g_back_w, H = g_back_h;
+	const size_t bgra_bytes = (size_t)W * H * 4;
+	const size_t rgb_bytes  = (size_t)W * H * 3;
+
+	auto* bgra = (uint8_t*)malloc(bgra_bytes);
+	auto* rgb  = (uint8_t*)malloc(rgb_bytes);
+	if (!bgra || !rgb) { free(bgra); free(rgb); return; }
+
+	BITMAPINFO bmi{};
+	bmi.bmiHeader.biSize        = sizeof(bmi.bmiHeader);
+	bmi.bmiHeader.biWidth       = W;
+	bmi.bmiHeader.biHeight      = -H;  // top-down
+	bmi.bmiHeader.biPlanes      = 1;
+	bmi.bmiHeader.biBitCount    = 32;
+	bmi.bmiHeader.biCompression = BI_RGB;
+	HBITMAP hbm = (HBITMAP)GetCurrentObject(g_back_dc, OBJ_BITMAP);
+	GetDIBits(g_back_dc, hbm, 0, H, bgra, &bmi, DIB_RGB_COLORS);
+
+	// BGRA → RGB swizzle. В DIB byte order: B,G,R,A. WriteScreenshot ждёт R,G,B.
+	for (int i = 0; i < W * H; ++i) {
+		rgb[i*3 + 0] = bgra[i*4 + 2];  // R from BGRA[2]
+		rgb[i*3 + 1] = bgra[i*4 + 1];  // G
+		rgb[i*3 + 2] = bgra[i*4 + 0];  // B from BGRA[0]
+	}
+
+	auto* ss = SteamScreenshots();
+	if (ss) {
+		ScreenshotHandle h = ss->WriteScreenshot(rgb, (uint32)rgb_bytes, W, H);
+		printf("  [screenshot] uploaded to Steam library, handle=%u\n", h);
+	} else {
+		printf("  [screenshot] SteamScreenshots() unavailable\n");
+	}
+
+	free(bgra);
+	free(rgb);
+}
+
 // Slot 20: GetHWND. Возврат HWND в eax (через return). M_present_update в
 // конце frame'а вызывает vtable[19/20/21/24] чтобы собрать window state
 // для overlay-positioning (sub_10083040). Без правильного HWND Steam
@@ -321,6 +392,7 @@ void InitGDIFakeRenderer(GDIFakeRenderer* dev, const VtableLayout& layout, HMODU
 	g_vtable_storage[layout.slot_ScreenSize]         = (void*)&Handler_ScreenSize;
 	g_vtable_storage[layout.slot_DeleteTexture]      = (void*)&Handler_DeleteTexture;
 	g_vtable_storage[layout.slot_ScreenshotComplete] = (void*)&Handler_ScreenshotComplete;
+	g_vtable_storage[layout.slot_CaptureScreenshot]  = (void*)&Handler_CaptureScreenshot;
 	g_vtable_storage[layout.slot_GetHWND]            = (void*)&Handler_GetHWND;
 	g_vtable_storage[layout.slot_RetFour]            = thunk_ret4;  // 1 arg
 	g_vtable_storage[layout.slot_GetOutputBounds]    = (void*)&Handler_GetOutputBounds;

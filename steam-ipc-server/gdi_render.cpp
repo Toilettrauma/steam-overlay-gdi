@@ -157,6 +157,34 @@ void Tex_ClearBackBuffer(uint32_t argb) {
 	for (int i = 0; i < n; ++i) g_back_pixels[i] = argb;
 }
 
+void Tex_SaveBackBufferToBMP(const char* filename) {
+	if (!g_back_pixels || g_back_w <= 0 || g_back_h <= 0) return;
+
+	BITMAPFILEHEADER bfh{};
+	bfh.bfType    = 0x4D42; // 'BM'
+	bfh.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+	bfh.bfSize    = bfh.bfOffBits + (DWORD)g_back_w * g_back_h * 4;
+
+	BITMAPINFOHEADER bih{};
+	bih.biSize        = sizeof(bih);
+	bih.biWidth       = g_back_w;
+	bih.biHeight      = -g_back_h;  // top-down
+	bih.biPlanes      = 1;
+	bih.biBitCount    = 32;
+	bih.biCompression = BI_RGB;
+	bih.biSizeImage   = (DWORD)g_back_w * g_back_h * 4;
+
+	FILE* f = fopen(filename, "wb");
+	if (!f) return;
+	fwrite(&bfh, sizeof(bfh), 1, f);
+	fwrite(&bih, sizeof(bih), 1, f);
+	fwrite(g_back_pixels, bih.biSizeImage, 1, f);
+	fclose(f);
+
+	printf("  [screenshot] saved: %s (%dx%d, %u bytes)\n",
+	       filename, g_back_w, g_back_h, (unsigned)bih.biSizeImage);
+}
+
 void Tex_PresentToWindow() {
 	if (!g_back_dc) return;
 	HDC win = GetDC(g_hwnd);
