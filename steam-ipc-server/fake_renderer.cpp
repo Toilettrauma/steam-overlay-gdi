@@ -315,19 +315,20 @@ extern "C" const char* __fastcall Handler_GetClassName(
 	return "GDIFakeRenderer";
 }
 
+// Thunk'и для не-override'нутых vtable слотов. Раньше тянули nullsub'ы
+// из DLL чтобы матчить layout реальных renderer'ов, но dispatcher не
+// различает откуда функция — только ABI важен. Свои thunk'и не плывут
+// при Steam update'ах. __stdcall callee-cleans стек на N×4 байт = ровно
+// то что нужно __thiscall'у dispatcher'а (ecx=this игнорируем).
+extern "C" void __stdcall Thunk_Ret0()    {}  // → ret
+extern "C" void __stdcall Thunk_Ret4(int) {}  // → ret 4
+
 // ---------------------------------------------------------------
 // InitFakeRenderer: собираем vtable + инициализируем структуру.
 // ---------------------------------------------------------------
-void InitGDIFakeRenderer(GDIFakeRenderer* dev, const VtableLayout& layout, HMODULE dll) {
-	BYTE* base = reinterpret_cast<BYTE*>(dll);
-
-	// DLL-thunk'и для слотов которые мы не override'им.
-	//   nullsub_1 @ 0x10038240 = `retn 0`
-	//   nullsub_2 @ 0x10034750 = `retn 4`
-	// Эти thunk'и реальные concrete renderer'ы (D3D11, DDraw) тоже используют
-	// для не-override'нутых virtual'ов.
-	void* thunk_ret0 = base + 0x38240;
-	void* thunk_ret4 = base + 0x34750;
+void InitGDIFakeRenderer(GDIFakeRenderer* dev, const VtableLayout& layout) {
+	void* thunk_ret0 = (void*)&Thunk_Ret0;
+	void* thunk_ret4 = (void*)&Thunk_Ret4;
 
 	// Заливаем все слоты thunk_ret0 — безопасный default для arity=0 слотов.
 	// Слоты-с-аргументами override'им явно ниже.

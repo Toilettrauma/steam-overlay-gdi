@@ -74,7 +74,7 @@ bool SteamOverlay_Init(uint32_t appid, HWND hwnd) {
 	}
 
 	// Fake renderer setup — vtable + struct fields.
-	InitGDIFakeRenderer(&g_dev, kLayout_2026_05, g_resolved.base);
+	InitGDIFakeRenderer(&g_dev, kLayout_2026_05);
 	// flag_72=1 — заставляет dispatcher пропустить first-switch (frame-setup),
 	// каждый opcode идёт сразу во второй switch.
 	g_dev.flag_72 = 1;
