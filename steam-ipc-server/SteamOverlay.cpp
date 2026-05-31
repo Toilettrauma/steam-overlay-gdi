@@ -107,13 +107,14 @@ bool SteamOverlay_Init(HWND hwnd, uint32_t appid) {
 	return true;
 }
 
-void SteamOverlay_RenderFrame(uint32_t* pixels, int width, int height) {
+void SteamOverlay_RenderFrame(uint32_t* pixels, int width, int height, bool bottom_up) {
 	if (!g_initialized || !pixels || width <= 0 || height <= 0) return;
 
 	// Привязываем caller'овский back-buffer к нашим рендер-функциям.
 	g_back_pixels = pixels;
 	g_back_w      = width;
 	g_back_h      = height;
+	g_back_bottom_up = bottom_up;
 	g_drew_this_frame = false;
 
 	// Heartbeat в secondary stream чтобы M_present_update'овский watchdog

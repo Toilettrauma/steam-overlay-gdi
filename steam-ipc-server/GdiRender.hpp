@@ -1,8 +1,9 @@
 // GDI texture cache + software-blend на ВНЕШНЕМ back-buffer'е.
 //
 // Back-buffer не принадлежит этому модулю — caller (через public API
-// SteamOverlay_RenderFrame) даёт указатель на свой BGRA8 top-down
-// pixel buffer. Tex_DrawRect блендит overlay прямо туда.
+// SteamOverlay_RenderFrame) даёт указатель на свой BGRA8 pixel buffer.
+// Tex_DrawRect блендит overlay прямо туда. Ориентация буфера — top-down
+// (default) или bottom-up (см. g_back_bottom_up).
 //
 // Texture cache (LoadTexture результаты) — наш, держим как DIB sections
 // в памяти процесса.
@@ -13,10 +14,14 @@
 #include <Windows.h>
 
 // External back-buffer, передаётся caller'ом каждый кадр.
-// Пиксели — BGRA8 top-down (Windows DIB native).
+// Пиксели — BGRA8, ориентация определяется g_back_bottom_up.
 extern uint32_t* g_back_pixels;
 extern int       g_back_w;
 extern int       g_back_h;
+
+// true — caller передал bottom-up DIB (positive biHeight у CreateDIBSection),
+// и мы должны инвертировать y при записи. false (default) — top-down.
+extern bool      g_back_bottom_up;
 
 // Главный цикл клирит back-buffer caller side. Steam не всегда шлёт
 // DrawRect'ы каждый тик (FPS ~30Hz, мы можем 60Hz). Если в кадре ничего

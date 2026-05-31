@@ -211,17 +211,18 @@ extern "C" void __fastcall Handler_SharedTexB(
 extern "C" void __fastcall Handler_PostFrame(GDIFakeRenderer* /*ecx*/, void* /*edx*/) {
 }
 
-// Slot 11: ScreenSize. Записывает в два outparam'а размер нашего окна.
-// До добавления этого Steam писал в свой лог мусор типа
-// width=1923127414, height=237184785.
+// Slot 11: ScreenSize. Размер нашего внутреннего back-buffer'а
+// (НЕ window client). Steam использует это как «render res» — пара с
+// GetOutputBounds задаёт scale factor (`SetScaleFactors` в логе),
+// который применяется к курсору и UI layout'у. Если возвращать client
+// area, scale получается 1.0 — overlay будет в internal-coords,
+// мышь в window-coords, маппинг ломается при resize'е окна.
 extern "C" void __fastcall Handler_ScreenSize(
 	GDIFakeRenderer* /*ecx*/, void* /*edx*/,
 	int32_t* width, int32_t* height)
 {
-	RECT clientRect;
-	GetClientRect(s_hwnd, &clientRect);
-	*width = clientRect.right - clientRect.left;
-	*height = clientRect.bottom - clientRect.top;
+	*width  = (g_back_w > 0) ? g_back_w : 1;
+	*height = (g_back_h > 0) ? g_back_h : 1;
 }
 
 // Slot 12: DeleteTexture. 1 arg.
@@ -260,25 +261,33 @@ void TakeScreenshotNow() {
 	const int W = g_back_w, H = g_back_h;
 	const size_t rgb_bytes = (size_t)W * H * 3;
 
-	// 1. Локальный BMP — debug удобство.
+	// 1. Локальный BMP — debug удобство. Tex_SaveToBMP пишет с
+	// biHeight=-H (top-down). Если caller дал bottom-up buffer —
+	// инвертируем знак чтобы BMP получился правильной ориентации.
 	char filename[64];
 	SYSTEMTIME st;
 	GetLocalTime(&st);
 	snprintf(filename, sizeof(filename),
 	         "screenshot_%04d%02d%02d_%02d%02d%02d.bmp",
 	         st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-	Tex_SaveToBMP(filename, g_back_pixels, W, H);
+	Tex_SaveToBMP(filename, g_back_pixels, W, g_back_bottom_up ? -H : H);
 	Logger::info(std::format("  [screenshot] saved: {}\n", filename));
 
-	// 2. Steam library upload — нужен RGB24 (3 bytes/px), у нас BGRA32.
+	// 2. Steam library upload — нужен RGB24 top-down. Если caller дал
+	// bottom-up — читаем строки в обратном порядке при конвертации.
 	auto* rgb = (uint8_t*)malloc(rgb_bytes);
 	if (!rgb) return;
 
 	const uint8_t* bgra = (const uint8_t*)g_back_pixels;
-	for (int i = 0; i < W * H; ++i) {
-		rgb[i*3 + 0] = bgra[i*4 + 2];  // R from BGRA[2]
-		rgb[i*3 + 1] = bgra[i*4 + 1];  // G
-		rgb[i*3 + 2] = bgra[i*4 + 0];  // B from BGRA[0]
+	for (int y = 0; y < H; ++y) {
+		const int src_y = g_back_bottom_up ? (H - 1 - y) : y;
+		const uint8_t* src_row = bgra + (size_t)src_y * W * 4;
+		uint8_t*       dst_row = rgb  + (size_t)y     * W * 3;
+		for (int x = 0; x < W; ++x) {
+			dst_row[x*3 + 0] = src_row[x*4 + 2];  // R
+			dst_row[x*3 + 1] = src_row[x*4 + 1];  // G
+			dst_row[x*3 + 2] = src_row[x*4 + 0];  // B
+		}
 	}
 
 	auto* ss = GetSteamScreenshots(GetSteamFns());

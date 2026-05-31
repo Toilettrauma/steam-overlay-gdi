@@ -17,6 +17,7 @@ static std::unordered_map<uint32_t, GDITexture> g_textures;
 uint32_t* g_back_pixels = nullptr;
 int       g_back_w      = 0;
 int       g_back_h      = 0;
+bool      g_back_bottom_up = false;
 bool      g_drew_this_frame = false;
 
 void Tex_LoadOrUpdate(uint32_t id, uint32_t ux, uint32_t uy,
@@ -78,24 +79,28 @@ void Tex_Delete(uint32_t id) {
 	g_textures.erase(it);
 }
 
+// `height` — positive для top-down DIB (biHeight в BMP станет отрицательным),
+// negative для bottom-up (biHeight станет положительным). Это match'ит
+// Windows-style convention где знак biHeight определяет порядок строк.
 void Tex_SaveToBMP(const char* filename,
                    const uint32_t* pixels, int width, int height)
 {
-	if (!pixels || width <= 0 || height <= 0) return;
+	if (!pixels || width <= 0 || height == 0) return;
+	const int abs_h = (height > 0) ? height : -height;
 
 	BITMAPFILEHEADER bfh{};
 	bfh.bfType    = 0x4D42; // 'BM'
 	bfh.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
-	bfh.bfSize    = bfh.bfOffBits + (DWORD)width * height * 4;
+	bfh.bfSize    = bfh.bfOffBits + (DWORD)width * abs_h * 4;
 
 	BITMAPINFOHEADER bih{};
 	bih.biSize        = sizeof(bih);
 	bih.biWidth       = width;
-	bih.biHeight      = -height;       // top-down
+	bih.biHeight      = -height;       // sign-flip per Windows DIB convention
 	bih.biPlanes      = 1;
 	bih.biBitCount    = 32;
 	bih.biCompression = BI_RGB;
-	bih.biSizeImage   = (DWORD)width * height * 4;
+	bih.biSizeImage   = (DWORD)width * abs_h * 4;
 
 	FILE* f = fopen(filename, "wb");
 	if (!f) return;
@@ -144,7 +149,8 @@ void Tex_DrawRect(uint32_t textureID,
 			else if (sy >= th) sy = th - 1;
 		}
 
-		uint32_t* dst_row = g_back_pixels + (size_t)py * g_back_w;
+		const int dst_y = g_back_bottom_up ? (g_back_h - 1 - py) : py;
+		uint32_t* dst_row = g_back_pixels + (size_t)dst_y * g_back_w;
 
 		for (int px = x0; px < x1; ++px) {
 			// Sample texture (white if no texture).

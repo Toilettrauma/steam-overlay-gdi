@@ -35,9 +35,14 @@ bool SteamOverlay_Init(HWND hwnd, uint32_t appid = 0);
 
 // Per-frame: блендит overlay UI поверх ваших пикселей.
 //
-//   pixels: BGRA8 top-down DIB-style buffer с уже отрендеренной сценой
-//           игры. Overlay рисуется ПОВЕРХ (alpha-blend).
+//   pixels:    BGRA8 DIB-style buffer с уже отрендеренной сценой игры.
+//              Overlay рисуется ПОВЕРХ (alpha-blend).
 //   width, height: размеры буфера = текущий client area HWND'а.
+//   bottom_up: false (default) — top-down DIB (biHeight отрицательный,
+//                                row 0 = верх кадра).
+//              true            — bottom-up DIB (biHeight положительный,
+//                                row 0 = низ кадра). Windows GDI CreateDIBSection
+//                                с положительной высотой возвращает такой.
 //
 // До вызова: ваш back-buffer содержит сцену игры.
 // После вызова: ваш back-buffer = сцена + overlay (если есть что показать).
@@ -46,7 +51,8 @@ bool SteamOverlay_Init(HWND hwnd, uint32_t appid = 0);
 //
 // Заодно внутри: SteamAPI_RunCallbacks(), heartbeat в secondary stream,
 // screenshot capture если F12 был нажат в прошлом кадре.
-void SteamOverlay_RenderFrame(uint32_t* pixels, int width, int height);
+void SteamOverlay_RenderFrame(uint32_t* pixels, int width, int height,
+                              bool bottom_up = false);
 
 // Cleanup. SteamAPI_Shutdown + освобождение наших ресурсов.
 void SteamOverlay_Shutdown();
