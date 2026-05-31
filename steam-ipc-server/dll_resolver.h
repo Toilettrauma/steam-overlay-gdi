@@ -1,15 +1,10 @@
 // Resolve адресов в GameOverlayRenderer.dll (32-bit, in our process).
 //
-// Якоря для текущей сборки DLL (2026-05-28) — см. RendererOffsets ниже.
-// При апдейте Steam'а offset'ы можно перепроверить через IDA по сигнатурам:
-//   - M_present_update    — единственный data_ref на "Forcing internal overlay
-//                            disable and requesting ui disable\n"
-//   - M_ProcessPaintStream — call'ится из M_present_update со вторым аргументом
-//                            g_SharedPaintStream; внутри switch на 29 кейсов,
-//                            читает [this+0x6C] (secondary_stream).
-//   - g_IsOverlayEnabled  — IsOverlayEnabled() export: `mov al, byte_X; ret`.
-//   - g_SharedPaintStream — последний из трёх Make-stream'ов в DllMain
-//                            (capacity 0x1000000 = 16MB).
+// Все RVA вычисляются runtime'ом сканом сигнатур (см. dll_resolver.cpp,
+// ResolveOffsetsViaSig). Якоря — это уникальные строки и idiom'ы в коде
+// DLL которые переживают пересборку. Если Steam меняет лог-строки или
+// меняет паттерн вызова M_ProcessPaintStream — сигнатуры протухнут,
+// resolver вернёт false и оверлей не запустится (вместо silent crash'а).
 
 #pragma once
 
@@ -20,14 +15,14 @@ struct GDIFakeRenderer;      // fwd-decl: dispatcher работает с эти�
 struct CSharedMemStream;     // непрозрачный, передаём только указатель
 
 struct RendererOffsets {
-	uintptr_t M_ProcessPaintStream  = 0xA05D0;
-	uintptr_t M_present_update      = 0xA1A00;
-	uintptr_t M_MakeCSharedMemStream = 0xA5300;
-	uintptr_t M_write_data          = 0xA5E10;
-	uintptr_t g_IsOverlayEnabled    = 0x13C758;
-	uintptr_t g_SharedPaintStream   = 0x13C7F8;
-	uintptr_t g_SharedInputStream   = 0x13C7F4;
-	uintptr_t g_SharedScreenshotStream = 0x13C760;
+	uintptr_t M_ProcessPaintStream;
+	uintptr_t M_present_update;
+	uintptr_t M_MakeCSharedMemStream;
+	uintptr_t M_write_data;
+	uintptr_t g_IsOverlayEnabled;
+	uintptr_t g_SharedPaintStream;
+	uintptr_t g_SharedInputStream;
+	uintptr_t g_SharedScreenshotStream;
 };
 
 extern RendererOffsets g_off;
