@@ -110,12 +110,16 @@ int main() {
 
 	CreateGameWindow();
 
-	// Триггерим спавн gameoverlayui64.exe и активацию через InputStream.
-	//WritePIDStreamSpawnRecord(480, g_hwnd);
-
 	// Подождём пока gameoverlayui подключит IPC streams (= появится наш
 	// InputEventStream mapping). ~500ms обычно хватает.
 	Sleep(500);
+
+	// Сообщаем gameoverlayui наш HWND через PIDStream. Steam.exe сам спаунит
+	// процесс при SteamAPI_Init, но передаёт ему device_handle=0 (не знает
+	// нашего окна). Без правильного HWND gameoverlayui не может делать
+	// ScreenToClient для cursor → курсор отрабатывает по screen-абсолютным
+	// координатам (overlay реагирует даже когда окно не в фокусе).
+	WritePIDStreamSpawnRecord(480, g_hwnd);
 
 	//SendOverlayActivate(1);
 

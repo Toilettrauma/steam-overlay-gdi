@@ -24,6 +24,7 @@ const VtableLayout kLayout_2026_05 = {
 	.slot_ScreenSize          = 11,
 	.slot_DeleteTexture       = 12,
 	.slot_ScreenshotComplete  = 13,
+	.slot_GetHWND             = 20,
 	.slot_RetFour             = 23,
 	.slot_GetOutputBounds     = 26,
 	.slot_GetClassName        = 27,
@@ -252,14 +253,33 @@ extern "C" void __fastcall Handler_ScreenshotComplete(
 	printf("  [vt13 ScreenshotComplete]\n");
 }
 
+// Slot 20: GetHWND. Возврат HWND в eax (через return). M_present_update в
+// конце frame'а вызывает vtable[19/20/21/24] чтобы собрать window state
+// для overlay-positioning (sub_10083040). Без правильного HWND Steam
+// падает на глобальную DLL'евую переменную = 0 → координаты курсора
+// мапятся неправильно (overlay думает что cursor right-below реального).
+extern "C" HWND __fastcall Handler_GetHWND(GDIFakeRenderer* /*ecx*/, void* /*edx*/) {
+	return g_hwnd;
+}
+
 // Slot 26: GetOutputBounds. 4 outparam pointers (x, y, w, h).
+// Возвращаем SCREEN-АБСОЛЮТНЫЕ координаты нашего client area + размер.
+// Steam логирует это как "ValveGetOutputBounds(x, y, w, h)" и (предположение)
+// использует (x, y) для cursor transform: screen_cursor − (x, y) = overlay_local.
+// Если возвращать (0, 0) — Steam думает что наше окно на экране в (0, 0)
+// → cursor mapping ломается когда окно где-то на экране, не в углу.
 extern "C" void __fastcall Handler_GetOutputBounds(
-	GDIFakeRenderer* dev, void* /*edx*/,
+	GDIFakeRenderer* /*dev*/, void* /*edx*/,
 	int32_t* x, int32_t* y, int32_t* width, int32_t* height)
 {
-	*x = 0;
-	*y = 0;
-	Handler_ScreenSize(dev, nullptr, width, height);
+	POINT origin = {0, 0};
+	ClientToScreen(g_hwnd, &origin);  // screen-абс coords client (0,0)
+	RECT clientRect;
+	GetClientRect(g_hwnd, &clientRect);
+	*x = origin.x;
+	*y = origin.y;
+	*width = clientRect.right - clientRect.left;
+	*height = clientRect.bottom - clientRect.top;
 }
 
 // Slot 27: GetClassName → const char*. 0 args. Возврат в eax.
@@ -301,6 +321,7 @@ void InitGDIFakeRenderer(GDIFakeRenderer* dev, const VtableLayout& layout, HMODU
 	g_vtable_storage[layout.slot_ScreenSize]         = (void*)&Handler_ScreenSize;
 	g_vtable_storage[layout.slot_DeleteTexture]      = (void*)&Handler_DeleteTexture;
 	g_vtable_storage[layout.slot_ScreenshotComplete] = (void*)&Handler_ScreenshotComplete;
+	g_vtable_storage[layout.slot_GetHWND]            = (void*)&Handler_GetHWND;
 	g_vtable_storage[layout.slot_RetFour]            = thunk_ret4;  // 1 arg
 	g_vtable_storage[layout.slot_GetOutputBounds]    = (void*)&Handler_GetOutputBounds;
 	g_vtable_storage[layout.slot_GetClassName]       = (void*)&Handler_GetClassName;
