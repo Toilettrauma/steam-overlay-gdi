@@ -33,6 +33,10 @@ CMakeUserPresets.json
 *.til
 *.id3
 
+# Steamworks SDK — fetched automatically by CMake (or clone manually):
+#   https://github.com/julianxhokaxhiu/SteamworksSDKCI
+SteamworksSDKCI/
+
 # Misc
 Thumbs.db
 *.log
